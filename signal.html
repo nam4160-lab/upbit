@@ -27,7 +27,7 @@ select,button{font:inherit;padding:8px;color:var(--ink);background:var(--bg);bor
 <div id="log"></div>
 <div id="err" class="up"></div>
 <div id="list"></div>
-<p class="sub">점수는 RSI 변곡 ±5, 추세선 돌파 ±4, OBV ±3, 이평선 ±1, 시총 상위 30 흐름 ±1이에요. +6 이상이면 매수, -6 이하면 매도, 나머지는 관망이에요. 과거 성적은 시총을 빼고 수수료 0.05%를 반영한 값이며 호가 차이와 체결 지연은 빠져 있어요. 앞으로의 수익을 보장하지 않아요.</p>
+<p class="sub">네 가지 조건(시장, 60분 추세, 진입 시점, 거래량)이 모두 맞을 때만 매수 후보로 알려요. 손절은 직전 10개 봉의 최저가, 목표는 손실 폭의 2배예요. 이 화면은 주문을 넣지 않고, 실제로 샀는지도 알지 못해요. 검증된 전략이 아니며 수익을 보장하지 않아요.</p>
 
 <script>
 // 오류가 나면 화면에 그대로 보여줌
@@ -89,6 +89,14 @@ async function load(){
       const j=await (await fetch(`${API}/candles/minutes/${u}?market=${code}&count=200`)).json();
       if(u===unit())j.forEach(k=>add(code,k));
     }catch(e){queue.push(code)}
+  }else{
+    const hour=Math.floor(Date.now()/3600000), c=picked.find(x=>!H[x]||H[x].hour!==hour);
+    if(c)try{
+      const j=await (await fetch(`${API}/candles/minutes/60?market=${c}&count=40`)).json();
+      const v=j.slice().sort((a,b)=>a.candle_date_time_utc<b.candle_date_time_utc?-1:1).slice(0,-1).map(k=>k.trade_price); // 마감된 봉만
+      const ma=end=>v.slice(end-20,end).reduce((x,y)=>x+y,0)/20, n=v.length;
+      H[c]={hour,up:n>=23&&v[n-1]>ma(n)&&ma(n)>ma(n-3)};
+    }catch(e){}
   }
   load();
 }
@@ -177,26 +185,27 @@ function render(){
   let ready=0;
   capTrend();capGraph();
   const old=document.querySelector?.(".chart"), keep=old&&old.dataset.code===opened&&old.scrollLeft+old.clientWidth<old.scrollWidth-4?old.scrollLeft:null;
+  const env=market();
   $("list").innerHTML=picked.map((c,i)=>{
     const r=analyze(c),price=T[c].trade_price;
-    let state='<span class="sub">캔들 받는 중</span>';
+    let state='<span class="sub">캔들 받는 중</span>',detail="";
     if(r){
       ready++;
-      const v=r.verdict,key=c+unit()+len();
-      state=`<span class="${v>0?"up":v<0?"down":"sub"}">${v>0?"▲ 매수":v<0?"▼ 매도":"― 관망"} (${r.score>0?"+":""}${r.score})</span>`;
-      // 판단이 매수·매도로 바뀔 때 알림 (처음 확인한 값은 알리지 않음)
-      if(v&&key in seen&&seen[key]!==v)alarm(`${names[c]} ${v>0?"매수":"매도"} 판단 ${won(price)}원`,v>0);
-      if(v||!(key in seen))seen[key]=v;
-    }
-    let detail="";
-    if(c===opened&&r){
-      const g=r.last,dir=(up,w)=>up?`<span class="up">+${w}</span>`:`<span class="down">-${w}</span>`;
-      detail=`<div class="detail">${graph(r,price)}
-<div class="sub">최근 ${SPAN[unit()]} 구간 · 위: 종가(검정)와 이평선(주황), 빨간 점선은 현재가 · 파랑 점선: 추세선 · 가운데: OBV · 아래: RSI<br>빨강·파랑 음영: 이평선에서 가장 멀리 벌어진 상승·하락 구간</div>
-<div>현재 ${won(price)}원 · 이평선과의 거리 ${pct((price/r.ma[r.ma.length-1]-1)*100)}</div>
-<div class="sub">${[1,-1].map(sign=>{const f=farthest(r,spanStart(r),sign),name=sign>0?"최대 상승 이격":"최대 하락 이격";return f?`${name} ${pct(f.gap)} (${clock(r.a[f.at].t+unit()*60000)})`:`${name} 없음`}).join("<br>")}</div>
-<div>RSI ${r.rsi[r.rsi.length-1].toFixed(0)} ${r.rsiDir>0?"상승 전환":r.rsiDir<0?"하락 전환":"변곡 없음"} ${r.rsiDir?dir(r.rsiDir>0,W.rsi):"0"} · 추세선 ${r.brk>0?"상향 돌파":r.brk<0?"하향 이탈":"안쪽"} ${r.brk?dir(r.brk>0,W.trend):"0"} · OBV ${r.obvUp?"평균 위":"평균 아래"} ${dir(r.obvUp,W.obv)} · 이평선 ${r.maUp?"위":"아래"} ${dir(r.maUp,W.ma)} · 시총 흐름 ${capDir?dir(capDir>0,W.cap):"0"}</div>
-<div class="sub">${g?`마지막 ${g.buy?"매수":"매도"} 신호 ${clock(g.t)} ${won(g.price)}원, 그 뒤 ${pct((price/g.price-1)*100)}`:"최근 신호 없음"}<br>과거 성적(시총 제외): ${pct(r.ret)} (${r.trades}회 중 ${r.wins}회 이익) · 그냥 보유 ${pct(r.hold)}</div></div>`;
+      const x=setup(c,r,price,env);
+      follow(c,r,x,price);
+      const p=plans[c];
+      state=p?`<span class="up">${p.half?"▲ 보유 (절반 매도 후)":"▲ 매수 후보"}</span>`:`<span class="sub">대기 ${x.count}/4</span>`;
+      if(c===opened){
+        const q=p||x, loss=(q.entry-q.stop)/q.entry;
+        r.levels=[["손절",q.stop,"var(--down)"],["진입",q.entry,"var(--sub)"],["목표",q.target,"var(--up)"]];
+        detail=`<div class="detail">${graph(r,price)}
+<div class="sub">최근 ${SPAN[unit()]} · 검정: 종가, 주황: 이평선 · 가로선: 손절·진입·목표 · 가운데: OBV, 아래: RSI</div>
+<div>${x.checks.map(([t,ok])=>`<div class="${ok?"":"sub"}">${ok?"✔":"✘"} ${t}</div>`).join("")}</div>
+<div><b>${p?"알려드린 계획":x.ready?"지금 계획":"참고 가격 (아직 사지 않음)"}</b><br>
+진입 ${won(q.entry)}원<br><span class="down">손절 ${won(q.stop)}원 (${p&&p.half?"본전":"-"+(loss*100).toFixed(2)+"%"})</span><br>
+<span class="up">목표 ${won(Number(q.target.toPrecision(6)))}원</span> 에서 절반 매도, 나머지는 이평선 이탈 시 매도</div>
+${!p&&x.risk>0?`<div class="sub">손실을 전체 자금의 1%로 막으려면 자금의 ${Math.min(100,1/x.risk).toFixed(0)}%까지만${x.fit?"":" · 손절 폭이 너무 좁거나 넓어 후보에서 제외"}</div>`:""}</div>`;
+      }
     }
     return `<div class="row"><div class="head" data-code="${c}" role="button" aria-expanded="${c===opened}"><span>${i+1}. ${names[c]}</span>${state}</div>${detail}</div>`;
   }).join("");
@@ -218,6 +227,42 @@ function farthest(r,from,sign){
 }
 const BARS={1:120,5:72,15:96,60:72}, SPAN={1:"2시간",5:"6시간",15:"24시간",60:"3일"};
 const spanStart=r=>Math.max(r.n-1,30,r.a.length-BARS[unit()]);
+let H={}, plans={};
+try{plans=JSON.parse(localStorage.getItem("plans"))||{}}catch(e){}
+const savePlans=()=>{try{localStorage.setItem("plans",JSON.stringify(plans))}catch(e){}};
+function market(){
+  let up=0,dn=0;
+  Object.values(T).forEach(x=>{if(x.trade_price>x.opening_price)up++;else if(x.trade_price<x.opening_price)dn++});
+  const b=T["KRW-BTC"];
+  return {up,dn,ok:!!b&&b.trade_price>=b.opening_price&&up>=dn};
+}
+// 매수 조건 4가지와 가격 계획
+function setup(code,r,price,env){
+  const {a,c,ma,up:line}=r, n=a.length;
+  let trigger="";
+  for(let i=n-3;i<n;i++){
+    if(c[i]>ma[i]&&c[i-1]<=ma[i-1])trigger="눌림 뒤 이평선 회복";
+    if(c[i]>line[i]&&c[i-1]<=line[i-1])trigger="추세선 돌파";
+  }
+  if(!r.maUp)trigger="";
+  const base=a.slice(n-23,n-3).reduce((x,q)=>x+q.v,0)/20;
+  const volume=r.obvUp&&a.slice(n-3).some(q=>q.v>base*1.5&&q.c>a[a.indexOf(q)-1].c);
+  const stop=Math.min(...a.slice(n-10).map(q=>q.l)), risk=(price-stop)/price;
+  const checks=[["시장 (비트코인·상승수)",env.ok],["60분 추세 상승",!!(H[code]&&H[code].up)],[trigger||"진입 시점 (회복·돌파)",!!trigger],["거래량 1.5배·OBV",volume]];
+  const count=checks.filter(x=>x[1]).length, fit=risk>=0.003&&risk<=0.08;
+  return {checks,count,fit,ready:count===4&&fit,entry:price,stop,risk,target:price+(price-stop)*2};
+}
+// 알려준 계획을 따라가며 매도 시점을 알림
+function follow(code,r,x,price){
+  const p=plans[code], name=names[code];
+  if(!p){
+    if(x.ready){plans[code]={entry:x.entry,stop:x.stop,target:x.target,half:false};savePlans();alarm(`${name} 매수 후보 ${won(price)}원 (손절 ${won(x.stop)} / 목표 ${won(x.target)})`,true)}
+    return;
+  }
+  if(price<=p.stop){delete plans[code];savePlans();alarm(`${name} ${p.half?"남은 물량 매도":"손절"} ${won(price)}원`,false)}
+  else if(!p.half&&price>=p.target){p.half=true;p.stop=p.entry;savePlans();alarm(`${name} 목표 도달, 절반 매도 ${won(price)}원`,false)}
+  else if(p.half&&!r.maUp){delete plans[code];savePlans();alarm(`${name} 이평선 이탈, 남은 물량 매도 ${won(price)}원`,false)}
+}
 function graph(r,price){
   const from=spanStart(r),N=r.a.length-from;
   const W=Math.min(732,Math.max(320,(window.innerWidth||390)-36)); // 화면 폭에 맞춤
@@ -227,8 +272,8 @@ function graph(r,price){
     const line=(v,color)=>`<polyline fill="none" stroke="${color}" stroke-width="2" points="${v.map((y,i)=>X(i)+","+Y(y)).join(" ")}"/>`;
     return {svg:line(m,"var(--ink)")+line(g,"#d98200"),Y,lo,hi};
   };
-  const p=panel(r.c,r.ma,14,130,[price,...[...r.up.slice(from),...r.dn.slice(from)].filter(v=>v!=null)]),o=panel(r.obv,r.om,172,64);
-  const marks=r.marks.filter(([i])=>i>=from).map(([i,buy])=>`<text x="${X(i-from)}" y="${p.Y(r.c[i])+(buy?18:-8)}" text-anchor="middle" style="fill:var(--${buy?"up":"down"})">${buy?"▲":"▼"}</text>`).join("");
+  const p=panel(r.c,r.ma,14,130,[price,...r.levels.map(l=>l[1]),...[...r.up.slice(from),...r.dn.slice(from)].filter(v=>v!=null)]),o=panel(r.obv,r.om,172,64);
+  const marks="";
   const label=(v,y,style="")=>`<text x="${W-3}" y="${y+4}" text-anchor="end" style="${style}">${won(v)}</text>`;
   const cy=p.Y(price);
   // 현재가 글자가 상한·하한 글자와 겹치지 않게 조금 옮김
@@ -239,6 +284,7 @@ function graph(r,price){
   const trend=`<clipPath id="pc"><rect x="0" y="12" width="${W-76}" height="134"/></clipPath><g clip-path="url(#pc)">${path(r.up,p.Y,"var(--down)","5 3")}${path(r.dn,p.Y,"var(--down)","5 3")}</g>`;
   const rsiY=v=>258+(100-v)/100*56;
   const rsi=`<line x1="0" x2="${W}" y1="250" y2="250" stroke="var(--line)"/>${path(r.rsi,rsiY,"var(--ink)")}<text x="${W-3}" y="${rsiY(r.rsi[r.rsi.length-1])+4}" text-anchor="end">RSI ${r.rsi[r.rsi.length-1].toFixed(0)}</text>`;
+  const levels=r.levels.map(([t,v,color])=>`<line x1="8" x2="${W-80}" y1="${p.Y(v)}" y2="${p.Y(v)}" stroke="${color}" stroke-width="1.5"/><text x="10" y="${p.Y(v)-3}" style="fill:${color}">${t}</text>`).join("");
   const far=[1,-1].map(sign=>{
     const f=farthest(r,from,sign);
     if(!f)return "";
@@ -252,7 +298,7 @@ function graph(r,price){
   // 시간축: 처음, 가운데, 끝
   const tl=i=>{const d=new Date(r.a[from+i].t+unit()*60000),p=v=>String(v).padStart(2,"0");return unit()===60?`${d.getMonth()+1}/${d.getDate()} ${p(d.getHours())}시`:`${p(d.getHours())}:${p(d.getMinutes())}`};
   const times=[[0,"start"],[Math.round((N-1)/2),"middle"],[N-1,"end"]].map(([i,anchor])=>`<line x1="${X(i)}" x2="${X(i)}" y1="14" y2="320" stroke="var(--line)" stroke-dasharray="2 4"/><text x="${X(i)}" y="334" text-anchor="${anchor}">${tl(i)}</text>`).join("");
-  return `<div class="chart"><svg viewBox="0 0 ${W} 340" role="img" aria-label="가격, 이평선, OBV">${axis}${trend}${p.svg}${far}${rsi}${marks}<line x1="0" x2="${W}" y1="164" y2="164" stroke="var(--line)"/>${o.svg}${times}</svg></div>`;
+  return `<div class="chart"><svg viewBox="0 0 ${W} 340" role="img" aria-label="가격, 이평선, OBV">${axis}${trend}${p.svg}${levels}${far}${rsi}${marks}<line x1="0" x2="${W}" y1="164" y2="164" stroke="var(--line)"/>${o.svg}${times}</svg></div>`;
 }
 $("list").onclick=e=>{const h=e.target.closest(".head");if(h){opened=opened===h.dataset.code?null:h.dataset.code;render()}};
 let logs=[], logOpen=false;
@@ -275,7 +321,7 @@ async function awake(){try{await navigator.wakeLock.request("screen")}catch(e){}
 $("bell").onclick=()=>{audio=audio||new AudioContext();audio.resume();if(window.Notification)Notification.requestPermission();awake();$("bell").textContent="알림 켜짐"};
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")awake()});
 if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
-$("unit").onchange=()=>{C={};queue=[...picked];subscribe();render()};
+$("unit").onchange=()=>{C={};plans={};savePlans();queue=[...picked];subscribe();render()};
 $("len").onchange=render;
 setInterval(render,5000);
 init();
