@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<title>업비트 상승·하락 추이</title>
+<style>
+:root{--bg:#eef0f3;--ink:#1b2430;--sub:#667080;--line:#cfd5de;--up:#cf2a36;--down:#1f54cf;--cap:#a86400;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#14181f;--ink:#e8ecf2;--sub:#939dac;--line:#303847;--up:#ff626c;--down:#6795ff;--cap:#f0b548;color-scheme:dark}}
+body{margin:0 auto;max-width:760px;padding:16px;background:var(--bg);color:var(--ink);font:15px/1.5 "Pretendard","Malgun Gothic",sans-serif;font-variant-numeric:tabular-nums}
+select,button{font:inherit;padding:8px 10px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px}
+.top{display:flex;gap:10px;flex-wrap:wrap}.top select{flex:1}
+h2{font-size:16px;margin:28px 0 6px;border-top:1px solid var(--line);padding-top:14px}
+.big{font-size:40px;font-weight:700}.sub{color:var(--sub);font-size:13px}
+.up{color:var(--up)}.down{color:var(--down)}
+svg{width:100%;height:auto}svg text{fill:var(--sub);font-size:11px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}
+tbody tr{cursor:pointer}tr.on{outline:2px solid var(--ink);outline-offset:-2px}
+td,th{padding:6px;border-bottom:1px solid var(--line);text-align:center}
+#alert{position:sticky;top:0;padding:12px;margin-top:10px;border-radius:4px;color:#fff;font-weight:700}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<div class="top"><select id="market" aria-label="종목"></select><button id="bell">알림 켜기</button></div>
+<div id="alert" role="alert" hidden></div>
+<div><b id="sel">선택종목</b></div>
+<div class="big" id="price">-</div>
+<div class="sub" id="conn">연결 중</div>
+<div class="sub">1분봉 종가와 추세선 (빨강: 고가, 파랑: 저가)</div>
+<svg id="trend" viewBox="0 0 720 200" role="img" aria-label="선택종목 추세선"></svg>
+<div class="sub">OBV (표시 구간 누적)</div>
+<svg id="obv" viewBox="0 0 720 100" role="img" aria-label="선택종목 OBV"></svg>
+
+<h2>상승수 ÷ 하락수 × 1000 과 시총 상위 30 합계</h2>
+<div class="big" id="ratio">-</div>
+<div class="sub" id="counts"></div>
+<div id="cap" style="color:var(--cap);font-weight:700">시총 상위 30 합계를 불러오는 중</div>
+<label class="sub">상승종목 수 반등·하락 알림 기준 <select id="turn"><option value="3">3개 (민감)</option><option value="5" selected>5개</option><option value="10">10개 (둔감)</option></select></label>
+<svg id="chart" viewBox="0 0 720 240" role="img" aria-label="비율 추이 그래프"></svg>
+<div class="sub">검은/흰 실선(왼쪽 눈금)은 상승÷하락 비율, 주황 점선(오른쪽 눈금, 조 원)은 시총 상위 30종목의 시가총액 합계예요. 업비트 현재가 × CoinGecko 유통량으로 계산해서 데이터랩 수치와 다를 수 있어요. 이 파일을 켜 둔 동안 1분마다 기록해요.</div>
+
+<h2>거래대금 상위 20종목 판정</h2>
+<div id="summary">캔들을 불러오는 중</div>
+<div class="scroll"><table><thead><tr><th>종목</th><th>호가</th><th>RSI</th><th>OBV</th><th>추세선</th><th>거래량</th><th>판정</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="sub" id="log"></div>
+
+<script>
+const $=id=>document.getElementById(id), API="https://api.upbit.com/v1";
+let names={}, codes=[], T={}, O={}, C={}, top20=[], queue=[], ws, side=null, pending=null, streak=0, audio=null;
+let caps=[], day="", hist=[], lastSub=0, subTimer=null;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const short=c=>c.replace("KRW-","");
+
+async function init(){
+  try{
+    const list=await (await fetch(API+"/market/all")).json();
+    list.filter(m=>m.market.startsWith("KRW-")).forEach(m=>names[m.market]=m.korean_name);
+    codes=Object.keys(names);
+    codes.forEach(c=>$("market").add(new Option(names[c]+" ("+short(c)+")",c)));
+    $("market").value="KRW-BTC";
+    connect(); loadCaps();
+    await sleep(3000); pickTop(); loadCandles();
+    setInterval(pickTop,600000);
+  }catch(e){ $("conn").textContent="종목 목록을 못 받았어요. 10초 뒤 다시 시도해요."; setTimeout(init,11000); }
+}
+function subscribe(){
+  if(!ws||ws.readyState!==1)return;
+  const m=[{ticket:"t"+Date.now()},{type:"ticker",codes}];
+  const w=[...new Set([...top20,$("market").value])].filter(Boolean);
+  if(top20.length)m.push({type:"orderbook",codes:w},{type:"candle.1m",codes:w});
+  ws.send(JSON.stringify(m));lastSub=Date.now();
+}
+function connect(){
+  ws=new WebSocket("wss://api.upbit.com/websocket/v1");
+  ws.binaryType="arraybuffer";
+  ws.onopen=()=>{$("conn").textContent="실시간 연결됨";subscribe()};
+  ws.onclose=()=>{$("conn").textContent="연결이 끊겨 다시 연결해요";setTimeout(connect,11000)};
+  ws.onmessage=e=>{
+    const d=JSON.parse(new TextDecoder().decode(e.data));
+    if(d.type==="ticker")T[d.code]=d;
+    else if(d.type==="orderbook")O[d.code]=d.orderbook_units;
+    else if(d.type==="candle.1m")addCandle(d.code,d);
+  };
+}
+setInterval(()=>{if(ws&&ws.readyState===1)ws.send("PING")},60000);
+
+function addCandle(code,k){
+  const a=C[code]||(C[code]=[]), t=k.candle_date_time_utc;
+  const x={t,c:k.trade_price,h:k.high_price,l:k.low_price,v:k.candle_acc_trade_volume};
+  const i=a.findIndex(q=>q.t===t);
+  if(i>=0)a[i]=x; else{a.push(x);a.sort((p,q)=>p.t<q.t?-1:1);if(a.length>80)a.shift()}
+}
+function pickTop(){
+  top20=Object.values(T).sort((a,b)=>b.acc_trade_price_24h-a.acc_trade_price_24h).slice(0,20).map(x=>x.code);
+  queue=top20.filter(c=>!C[c]||C[c].length<40);
+  const c=$("market").value;
+  if(c&&(!C[c]||C[c].length<40))queue=[c,...queue.filter(x=>x!==c)];
+  subscribe();
+}
+async function loadCandles(){
+  await sleep(10500);
+  const code=queue.shift();
+  if(code){
+    try{
+      const j=await (await fetch(API+"/candles/minutes/1?market="+code+"&count=60")).json();
+      j.forEach(k=>addCandle(code,k));
+    }catch(e){queue.push(code)}
+  }
+  loadCandles();
+}
+
+const sum=a=>a.reduce((s,x)=>s+x,0);
+function lineAt(ys,pos=ys.length){ // 회귀선을 다음 봉 위치까지 연장
+  const n=ys.length,mx=(n-1)/2,my=sum(ys)/n;let a=0,b=0;
+  ys.forEach((y,i)=>{a+=(i-mx)*(y-my);b+=(i-mx)**2});
+  return my+a/b*(pos-mx);
+}
+function judge(code){
+  const k=C[code],ob=O[code];
+  if(!k||k.length<35||!ob)return null;
+  const n=k.length,now=k[n-1].c;
+  const bid=sum(ob.map(u=>u.bid_price*u.bid_size)),ask=sum(ob.map(u=>u.ask_price*u.ask_size));
+  const book=bid>ask*1.2?1:ask>bid*1.2?-1:0;
+  let g=0,l=0;
+  for(let i=n-14;i<n;i++){const d=k[i].c-k[i-1].c;d>0?g+=d:l-=d}
+  const r=g+l?g/(g+l)*100:50, rsi=r>55?1:r<45?-1:0;
+  let o=0;
+  for(let i=n-20;i<n;i++)o+=Math.sign(k[i].c-k[i-1].c)*k[i].v;
+  const obv=Math.sign(o);
+  const prev=k.slice(n-31,n-1);
+  const trend=now>lineAt(prev.map(q=>q.h))?1:now<lineAt(prev.map(q=>q.l))?-1:0;
+  const recent=sum(k.slice(n-5).map(q=>q.v))/5, base=sum(k.slice(n-35,n-5).map(q=>q.v))/30;
+  const vol=recent>base*1.5?Math.sign(now-k[n-6].c):0;
+  const s=[book,rsi,obv,trend,vol];
+  return {s,total:Math.sign(sum(s))};
+}
+const mark=v=>v>0?'<td class="up">▲</td>':v<0?'<td class="down">▼</td>':'<td>-</td>';
+
+function evaluate(count=true){
+  let up=0,dn=0,ready=0;
+  $("rows").innerHTML=top20.map(c=>{
+    const j=judge(c), name="<td>"+names[c]+"</td>";
+    const row='<tr data-code="'+c+'"'+(c===$("market").value?' class="on"':'')+'>';
+    if(!j)return row+name+'<td colspan="6">자료 모으는 중</td></tr>';
+    ready++; if(j.total>0)up++; if(j.total<0)dn++;
+    return row+name+j.s.map(mark).join("")+mark(j.total)+"</tr>";
+  }).join("");
+  $("summary").textContent="상승 "+up+" · 하락 "+dn+" · 중립 "+(ready-up-dn)+" (판정 "+ready+"/20)";
+  if(!count||ready<15)return;
+  const now=up>dn?"up":dn>up?"down":null;
+  if(!now){pending=null;return}
+  if(now!==pending){pending=now;streak=0}
+  if(++streak<3||now===side)return;
+  if(side)notify(now,up,dn);
+  side=now;
+}
+// 3분 평균이 저점에서 기준 이상 오르면 반등(1), 고점에서 기준 이상 내리면 하락 전환(-1)
+function turnAlarm(){
+  const u=hist.filter(p=>p[3]!=null).map(p=>p[3]),step=Number($("turn").value);
+  let dir=0,lo=Infinity,hi=-Infinity,hit=0;
+  for(let i=2;i<u.length;i++){
+    const v=(u[i]+u[i-1]+u[i-2])/3;hit=0;
+    lo=Math.min(lo,v);hi=Math.max(hi,v);
+    if(dir<=0&&v-lo>=step){if(dir<0)hit=1;dir=1;hi=v}
+    else if(dir>=0&&hi-v>=step){if(dir>0)hit=-1;dir=-1;lo=v}
+  }
+  if(hit)alarm((hit>0?"상승: 상승종목 수가 반등했어요":"하락: 상승종목 수가 하락으로 돌아섰어요")+" (현재 "+u[u.length-1]+"개)",hit>0);
+}
+function notify(now,up,dn){
+  const msg=(now==="up"?"상승 우세로 바뀌었어요":"상승이 열세로 바뀌었어요")+" (상승 "+up+" : 하락 "+dn+")";
+  alarm("상위 20종목: "+msg,now==="up");
+}
+function alarm(msg,isUp){
+  const a=$("alert");a.textContent=msg+" · 누르면 닫혀요";a.style.background=isUp?"#c4202d":"#1f54cf";a.hidden=false;
+  $("log").insertAdjacentHTML("afterbegin","<div>"+new Date().toLocaleTimeString("ko-KR")+" "+msg+"</div>");
+  if(audio)[0,.25].forEach((t,i)=>{const o=audio.createOscillator();o.frequency.value=isUp===(i===1)?880:600;o.connect(audio.destination);o.start(audio.currentTime+t);o.stop(audio.currentTime+t+.2)});
+  if(navigator.vibrate)navigator.vibrate([300,150,300]);
+  // 안드로이드는 서비스 워커를 통해서만 시스템 알림이 떠요
+  if(window.Notification&&Notification.permission==="granted"&&navigator.serviceWorker)
+    navigator.serviceWorker.ready.then(r=>r.showNotification(msg,{icon:"icon.svg",tag:isUp?"up":"down",renotify:true}));
+}
+$("alert").onclick=()=>$("alert").hidden=true;
+$("bell").onclick=()=>{audio=audio||new AudioContext();audio.resume();if(window.Notification)Notification.requestPermission();$("bell").textContent="알림 켜짐";awake()};
+// 화면이 꺼지면 감시가 멈추므로 켜진 상태를 유지
+async function awake(){try{await navigator.wakeLock.request("screen")}catch(e){}}
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")awake()});
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+awake();
+
+async function loadCaps(){
+  try{
+    const j=await (await fetch("https://api.coingecko.com/api/v3/coins/markets?vs_currency=krw&order=market_cap_desc&per_page=250&page=1")).json();
+    const seen=new Set(["USDT","USDC","USDS","USDE","DAI"]),out=[]; // 스테이블코인 제외
+    for(const x of j){
+      const sym=x.symbol.toUpperCase(),code="KRW-"+sym;
+      if(!seen.has(sym)&&names[code]&&x.circulating_supply>0){seen.add(sym);out.push([code,x.circulating_supply])}
+      if(out.length===30)break;
+    }
+    if(!out.length)throw 0;
+    caps=out;setTimeout(loadCaps,3600000);
+  }catch(e){
+    if(!caps.length)$("cap").textContent="시가총액 자료를 못 받았어요. 1분 뒤 다시 시도해요.";
+    setTimeout(loadCaps,60000);
+  }
+}
+function capIndex(){
+  const a=caps.filter(([c])=>T[c]);
+  if(!caps.length||a.length<caps.length)return null;
+  return sum(a.map(([c,q])=>q*T[c].trade_price))/1e12; // 조 원
+}
+function breadth(){
+  const today=new Date().toISOString().slice(0,10); // UTC 날짜는 한국 오전 9시에 바뀜
+  if(today!==day){day=today;hist=[];try{const s=JSON.parse(localStorage.getItem("breadth3"));if(s&&s.day===day)hist=s.hist}catch(e){}}
+  const all=Object.values(T);
+  if(all.length<codes.length*.9)return;
+  let up=0,dn=0;
+  all.forEach(x=>{if(x.trade_price>x.opening_price)up++;else if(x.trade_price<x.opening_price)dn++});
+  if(!dn)return;
+  const v=up/dn*1000;
+  $("ratio").textContent=v.toFixed(1);$("ratio").className="big "+(v>1000?"up":"down");
+  $("counts").textContent="상승 "+up+" · 하락 "+dn+" · 보합 "+(all.length-up-dn);
+  const min=Math.floor(Date.now()/60000),idx=capIndex();
+  if(idx!==null)$("cap").textContent="시총 상위 30 합계 "+idx.toLocaleString("ko-KR",{maximumFractionDigits:1})+"조 원";
+  if(!hist.length||hist[hist.length-1][0]<min){hist.push([min,v,idx,up]);turnAlarm();try{localStorage.setItem("breadth3",JSON.stringify({day,hist}))}catch(e){}}
+  draw();
+}
+function draw(){
+  if(!hist.length)return;
+  const vals=hist.map(p=>p[1]),min0=Math.min(...vals),max0=Math.max(...vals),pad=Math.max((max0-min0)*.1,5),lo=min0-pad,hi=max0+pad;
+  const t0=hist[0][0],span=Math.max(hist[hist.length-1][0]-t0,10);
+  const X=m=>45+(m-t0)/span*620, Y=v=>10+(hi-v)/(hi-lo)*200;
+  const time=m=>new Date(m*60000).toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit",hour12:false});
+  let h=[hi,(hi+lo)/2,lo,...(lo<1000&&hi>1000?[1000]:[])].map(v=>`<line x1="45" x2="665" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="0" y="${Y(v)+4}">${v.toFixed(0)}</text>`).join("");
+  h+=`<polyline fill="none" stroke="var(--ink)" stroke-width="2" points="${hist.map(p=>X(p[0])+","+Y(p[1])).join(" ")}"/>`;
+  h+=`<circle cx="${X(hist[hist.length-1][0])}" cy="${Y(vals[vals.length-1])}" r="3" fill="var(--ink)"/>`;
+  const c=hist.filter(p=>p[2]!=null);
+  if(c.length){
+    const cv=c.map(p=>p[2]),a=Math.min(...cv)*.998,b=Math.max(...cv)*1.002,Z=v=>10+(b-v)/(b-a)*200;
+    h+=`<polyline fill="none" stroke="var(--cap)" stroke-width="2" stroke-dasharray="6 3" points="${c.map(p=>X(p[0])+","+Z(p[2])).join(" ")}"/>`;
+    h+=`<circle cx="${X(c[c.length-1][0])}" cy="${Z(cv[cv.length-1])}" r="3" fill="var(--cap)"/>`;
+    h+=[b,(a+b)/2,a].map(v=>`<text x="672" y="${Z(v)+4}" style="fill:var(--cap)">${v.toFixed(0)}조</text>`).join("");
+  }
+  h+=`<text x="45" y="232">${time(t0)}</text><text x="665" y="232" text-anchor="end">${time(t0+span)}</text>`;
+  $("chart").innerHTML=h;
+}
+function price(){
+  const x=T[$("market").value];if(!x)return;
+  const r=(x.trade_price/x.opening_price-1)*100;
+  $("price").textContent=x.trade_price.toLocaleString("ko-KR",{maximumFractionDigits:8})+"원 ("+(r>0?"+":"")+r.toFixed(2)+"%)";
+  $("price").className="big "+(r>0?"up":r<0?"down":"");
+}
+function charts(){
+  const code=$("market").value,k=C[code];
+  $("sel").textContent="선택종목: "+(names[code]||"")+" ("+short(code)+")";
+  if(!k||k.length<35){$("trend").innerHTML='<text x="10" y="30">캔들을 불러오는 중</text>';$("obv").innerHTML="";return}
+  const n=k.length,view=k.slice(n-31),prev=view.slice(0,30);
+  const ends=key=>[0,30].map(p=>lineAt(prev.map(q=>q[key]),p));
+  const hi=ends("h"),lo=ends("l");
+  const X=i=>10+i*700/30;
+  const plot=(vals,all,height,color)=>{
+    const a=Math.min(...all),b=Math.max(...all),Y=v=>height-8-(v-a)/(b-a||1)*(height-16);
+    return pts=>`<polyline fill="none" stroke="${color}" stroke-width="2" points="${pts.map(([i,v])=>X(i)+","+Y(v)).join(" ")}"/>`;
+  };
+  const all=[...view.map(q=>q.c),...hi,...lo];
+  $("trend").innerHTML=plot(null,all,200,"var(--ink)")(view.map((q,i)=>[i,q.c]))
+    +plot(null,all,200,"var(--up)")([[0,hi[0]],[30,hi[1]]])
+    +plot(null,all,200,"var(--down)")([[0,lo[0]],[30,lo[1]]]);
+  let o=0;
+  const ob=view.map((q,i)=>{if(i)o+=Math.sign(q.c-view[i-1].c)*q.v;return o});
+  $("obv").innerHTML=plot(null,ob,100,"var(--ink)")(ob.map((v,i)=>[i,v]));
+}
+function select(code){
+  $("market").value=code;
+  if(!C[code]||C[code].length<35)queue=[code,...queue.filter(c=>c!==code)];
+  clearTimeout(subTimer);
+  if(!top20.includes(code))subTimer=setTimeout(subscribe,Math.max(0,lastSub+10500-Date.now()));
+  price();charts();evaluate(false);
+}
+$("market").onchange=()=>select($("market").value);
+$("rows").onclick=e=>{const tr=e.target.closest("tr");if(tr){select(tr.dataset.code);window.scrollTo(0,0)}};
+setInterval(()=>{price();charts()},1000);
+setInterval(()=>{breadth();evaluate()},10000);
+init();
+</script>
+</body>
+</html>
