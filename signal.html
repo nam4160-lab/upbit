@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>이평선 돌파 신호</title>
+<style>
+:root{--bg:#eef0f3;--ink:#1b2430;--sub:#667080;--line:#cfd5de;--up:#cf2a36;--down:#1f54cf;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#14181f;--ink:#e8ecf2;--sub:#939dac;--line:#303847;--up:#ff626c;--down:#6795ff;color-scheme:dark}}
+html,body{overscroll-behavior-y:contain}
+body{margin:0 auto;max-width:760px;padding:14px;background:var(--bg);color:var(--ink);font:15px/1.5 "Malgun Gothic",sans-serif;font-variant-numeric:tabular-nums}
+select,button{font:inherit;padding:8px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px}
+.row{border-bottom:1px solid var(--line);padding:10px 0}.head{display:flex;justify-content:space-between;font-weight:700}
+.sub{color:var(--sub);font-size:13px}.up{color:var(--up)}.down{color:var(--down)}
+#log{font-weight:700}
+</style>
+</head>
+<body>
+<label>봉 <select id="unit"><option value="1">1분</option><option value="5" selected>5분</option><option value="15">15분</option><option value="60">60분</option></select></label>
+<label>이평선 <select id="len"><option>10</option><option selected>20</option><option>60</option></select></label>
+<button id="bell">알림 켜기</button>
+<div class="sub" id="status">연결 중</div>
+<div id="log"></div>
+<div id="list"></div>
+<p class="sub">마감된 봉의 종가가 이평선을 위로 뚫으면 매수, 아래로 뚫으면 매도 신호예요. 성적은 최근 약 200개 봉에서 신호대로 종가에 사고팔았다고 가정하고 매매마다 수수료 0.05%를 뺀 값이에요. 호가 차이와 체결 지연은 빠져 있어 실제는 더 나쁠 수 있어요. 과거 성적은 앞으로의 수익을 보장하지 않아요.</p>
+
+<script>
+const $=id=>document.getElementById(id), API="https://api.upbit.com/v1", FEE=0.0005;
+let names={}, codes=[], T={}, C={}, top=[], queue=[], ws, lastSub=0, timer, audio, seen={};
+const started=Date.now();
+const unit=()=>Number($("unit").value), len=()=>Number($("len").value);
+const won=v=>v.toLocaleString("ko-KR",{maximumFractionDigits:8});
+const pct=v=>`<span class="${v>0?"up":v<0?"down":""}">${v>0?"+":""}${v.toFixed(2)}%</span>`;
+const clock=t=>new Date(t).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false});
+
+async function init(){
+  try{
+    const j=await (await fetch(API+"/market/all")).json();
+    j.filter(m=>m.market.startsWith("KRW-")).forEach(m=>names[m.market]=m.korean_name);
+    codes=Object.keys(names);connect();pick();load();
+  }catch(e){$("status").textContent="종목 목록을 못 받았어요. 다시 시도해요.";setTimeout(init,11000)}
+}
+function subscribe(){
+  clearTimeout(timer);
+  if(!ws||ws.readyState!==1)return;
+  const wait=lastSub+10500-Date.now();
+  if(wait>0){timer=setTimeout(subscribe,wait);return}
+  const m=[{ticket:"s"+Date.now()},{type:"ticker",codes}];
+  if(top.length)m.push({type:"candle."+unit()+"m",codes:top});
+  ws.send(JSON.stringify(m));lastSub=Date.now();
+}
+function connect(){
+  ws=new WebSocket("wss://api.upbit.com/websocket/v1");
+  ws.binaryType="arraybuffer";
+  ws.onopen=()=>{queue=[...top];subscribe()};
+  ws.onclose=()=>{$("status").textContent="연결이 끊겨 다시 연결해요";setTimeout(connect,11000)};
+  ws.onmessage=e=>{
+    const d=JSON.parse(new TextDecoder().decode(e.data));
+    if(d.type==="ticker")T[d.code]=d;
+    else if(d.type==="candle."+unit()+"m")add(d.code,d);
+  };
+}
+setInterval(()=>{if(ws&&ws.readyState===1)ws.send("PING")},60000);
+
+function add(code,k){
+  const a=C[code]||(C[code]=[]), t=Date.parse(k.candle_date_time_utc+"Z");
+  const i=a.findIndex(q=>q.t===t);
+  if(i>=0)a[i].c=k.trade_price; else{a.push({t,c:k.trade_price});a.sort((x,y)=>x.t-y.t);if(a.length>220)a.shift()}
+}
+function pick(){
+  if(Object.keys(T).length<codes.length*.9){setTimeout(pick,2000);return}
+  top=Object.values(T).sort((a,b)=>b.acc_trade_price_24h-a.acc_trade_price_24h).slice(0,10).map(x=>x.code);
+  queue=top.filter(c=>!C[c]||C[c].length<150);
+  subscribe();setTimeout(pick,600000);
+}
+async function load(){
+  await new Promise(r=>setTimeout(r,10500));
+  const code=queue.shift(),u=unit();
+  if(code){
+    try{
+      const j=await (await fetch(`${API}/candles/minutes/${u}?market=${code}&count=200`)).json();
+      if(u===unit())j.forEach(k=>add(code,k));
+    }catch(e){queue.push(code)}
+  }
+  load();
+}
+
+function analyze(code){
+  const end=Date.now()-unit()*60000, a=(C[code]||[]).filter(q=>q.t<=end), n=len(); // 마감된 봉만
+  if(a.length<n+30)return null;
+  let s=0,prev=null,entry=null,last=null,total=1,trades=0,wins=0,first=null;
+  const close=price=>{const r=price*(1-FEE)/(entry*(1+FEE));total*=r;trades++;if(r>1)wins++;entry=null};
+  a.forEach((q,i)=>{
+    s+=q.c;if(i>=n)s-=a[i-n].c;
+    if(i<n-1)return;
+    const above=q.c>s/n;
+    if(first===null)first=q.c;
+    if(prev!==null&&above!==prev){
+      last={buy:above,price:q.c,t:q.t+unit()*60000};
+      if(above)entry=q.c; else if(entry!==null)close(q.c);
+    }
+    prev=above;
+  });
+  const price=a[a.length-1].c, holding=entry!==null;
+  if(holding)close(price); // 보유 중이면 지금 판다고 계산
+  return {last,holding,trades,wins,ret:(total-1)*100,hold:(price/first-1)*100,ma:s/n};
+}
+function render(){
+  let ready=0;
+  $("list").innerHTML=top.map((c,i)=>{
+    const r=analyze(c),price=T[c].trade_price,name=`<span>${i+1}. ${names[c]}</span>`;
+    if(!r)return `<div class="row"><div class="head">${name}<span class="sub">캔들 받는 중</span></div></div>`;
+    ready++;
+    const g=r.last;
+    if(g){
+      const key=c+unit()+len();
+      // 화면을 연 뒤에 새로 마감된 신호만 알림
+      if(g.t>started&&seen[key]!==g.t&&Date.now()-g.t<unit()*60000+30000){seen[key]=g.t;alarm(`${names[c]} ${g.buy?"매수":"매도"} 신호 ${won(g.price)}원`,g.buy)}
+    }
+    const state=r.holding?'<span class="up">매수 구간</span>':'<span class="down">매도·관망</span>';
+    return `<div class="row"><div class="head">${name}${state}</div>
+<div>현재 ${won(price)}원 · 이평선 ${won(Number(r.ma.toPrecision(6)))}원</div>
+<div class="sub">${g?`마지막 신호: ${clock(g.t)} ${g.buy?"매수":"매도"} ${won(g.price)}원 → 이후 ${pct((price/g.price-1)*100)}`:"최근 신호 없음"}</div>
+<div class="sub">신호대로 ${pct(r.ret)} (${r.trades}회 중 ${r.wins}회 이익) · 그냥 보유 ${pct(r.hold)}</div></div>`;
+  }).join("");
+  $("status").textContent=top.length?`거래대금 상위 10 · 준비 ${ready}/10`:"시세를 받는 중";
+}
+function alarm(msg,buy){
+  $("log").insertAdjacentHTML("afterbegin",`<div class="${buy?"up":"down"}">${clock(Date.now())} ${msg}</div>`);
+  if(navigator.vibrate)navigator.vibrate([300,150,300]);
+  if(audio){const o=audio.createOscillator();o.frequency.value=buy?880:500;o.connect(audio.destination);o.start();o.stop(audio.currentTime+.4)}
+  if(window.Notification&&Notification.permission==="granted"&&navigator.serviceWorker)navigator.serviceWorker.ready.then(r=>r.showNotification(msg,{icon:"icon.svg"}));
+}
+async function awake(){try{await navigator.wakeLock.request("screen")}catch(e){}}
+$("bell").onclick=()=>{audio=audio||new AudioContext();audio.resume();if(window.Notification)Notification.requestPermission();awake();$("bell").textContent="알림 켜짐"};
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")awake()});
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+$("unit").onchange=()=>{C={};queue=[...top];subscribe();render()};
+$("len").onchange=render;
+setInterval(render,5000);
+init();
+</script>
+</body>
+</html>
