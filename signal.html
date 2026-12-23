@@ -27,7 +27,7 @@ select,button{font:inherit;padding:8px;color:var(--ink);background:var(--bg);bor
 <div id="log"></div>
 <div id="err" class="up"></div>
 <div id="list"></div>
-<p class="sub">네 가지 조건(시장, 60분 추세, 진입 시점, 거래량)이 모두 맞을 때만 매수 후보로 알려요. 손절은 직전 10개 봉의 최저가, 목표는 손실 폭의 2배예요. 이 화면은 주문을 넣지 않고, 실제로 샀는지도 알지 못해요. 검증된 전략이 아니며 수익을 보장하지 않아요.</p>
+<p class="sub">네 가지 조건(시장, 60분 추세, 진입 시점, 거래량)이 모두 맞을 때만 매수 후보로 알려요. 손절은 직전 10개 봉의 최저가, 목표는 손실 폭의 2배예요. 이 화면은 주문을 넣지 않고, 실제로 샀는지도 알지 못해요. 검증된 전략이 아니며 수익을 보장하지 않아요. 잦은 번복을 줄이려고 이평선은 일정 폭(1분 0.2%, 5분 0.3%, 15분 0.5%, 60분 1%) 밖에서 2개 봉 연속 마감해야 방향이 바뀌고, 시장 조건은 3분 유지돼야 바뀌며, 매도 뒤 6개 봉 동안은 다시 후보로 올리지 않아요. 손절은 바로 알려요.</p>
 
 <script>
 // 오류가 나면 화면에 그대로 보여줌
@@ -78,27 +78,47 @@ function add(code,k){
 function pick(){
   if(Object.keys(T).length<codes.length*.9){setTimeout(pick,2000);return}
   picked=Object.values(T).sort((a,b)=>b.acc_trade_price_24h-a.acc_trade_price_24h).slice(0,20).map(x=>x.code);
-  queue=picked.filter(c=>!C[c]||C[c].length<150);
+  queue=picked.filter(c=>!full[c]);
   subscribe();setTimeout(pick,600000);
 }
+// 업비트 요청은 10초에 1번: 먼저 상위 20종목 캔들, 그다음 60분봉(큰 추세와 시총 흐름)
+const full={};
+let fails=0;
+const need60=()=>[...new Set([...picked,...caps.map(x=>x[0])])];
 async function load(){
   await new Promise(r=>setTimeout(r,10500));
-  const code=queue.shift(),u=unit();
-  if(code){
-    try{
-      const j=await (await fetch(`${API}/candles/minutes/${u}?market=${code}&count=200`)).json();
-      if(u===unit())j.forEach(k=>add(code,k));
-    }catch(e){queue.push(code)}
-  }else{
-    const hour=Math.floor(Date.now()/3600000), c=picked.find(x=>!H[x]||H[x].hour!==hour);
-    if(c)try{
-      const j=await (await fetch(`${API}/candles/minutes/60?market=${c}&count=40`)).json();
-      const v=j.slice().sort((a,b)=>a.candle_date_time_utc<b.candle_date_time_utc?-1:1).slice(0,-1).map(k=>k.trade_price); // 마감된 봉만
-      const ma=end=>v.slice(end-20,end).reduce((x,y)=>x+y,0)/20, n=v.length;
-      H[c]={hour,up:n>=23&&v[n-1]>ma(n)&&ma(n)>ma(n-3)};
-    }catch(e){}
-  }
+  const code=queue.shift(),u=unit(),hour=Math.floor(Date.now()/3600000);
+  try{
+    if(code){
+      try{
+        const r=await fetch(`${API}/candles/minutes/${u}?market=${code}&count=200`);
+        const j=await r.json();
+        if(u===unit()){j.forEach(k=>add(code,k));full[code]=true}
+      }catch(e){queue.push(code);throw e}
+    }else{
+      const c=need60().find(x=>!H[x]||H[x].hour!==hour);
+      if(c){
+        const j=await (await fetch(`${API}/candles/minutes/60?market=${c}&count=72`)).json();
+        const all=j.map(k=>[Date.parse(k.candle_date_time_utc+"Z"),k.trade_price]).sort((a,b)=>a[0]-b[0]);
+        const v=all.slice(0,-1).map(x=>x[1]), n=v.length, ma=end=>v.slice(end-20,end).reduce((x,y)=>x+y,0)/20;
+        H[c]={hour,all,up:n>=23&&v[n-1]>ma(n)&&ma(n)>ma(n-3)};
+      }
+    }
+    fails=0;save();
+  }catch(e){fails++;await new Promise(r=>setTimeout(r,10000))}
   load();
+}
+function save(){
+  try{localStorage.setItem("cache",JSON.stringify({at:Date.now(),u:unit(),C,H}))}catch(e){}
+}
+function restore(){
+  try{
+    const x=JSON.parse(localStorage.getItem("cache"));
+    if(!x)return;
+    H=x.H||{};
+    // 10분 안에 저장한 캔들만 다시 사용 (새 자료는 이어서 받음)
+    if(Date.now()-x.at<600000){$("unit").value=String(x.u);C=x.C||{}}
+  }catch(e){}
 }
 
 // 점수: RSI 변곡 5, 추세선 돌파 4, OBV 3, 이평선 1, 시총 흐름 1. +6 이상 매수, -6 이하 매도
@@ -134,17 +154,27 @@ function capTrend(){
   $("cap").innerHTML=`시총 상위 30: ${v.toFixed(1)}조 원 · ${mins<5?"흐름은 5분 뒤부터 반영":`${mins}분간 ${pct(ch)} → ${capDir>0?"상승":capDir<0?"하락":"보합"}`}`;
 }
 function capGraph(){
-  if(!capHist.length){$("capchart").innerHTML='<text x="4" y="60">그래프 자료를 모으는 중</text>';return}
-  const v=capHist.map(p=>p[1]),last=capHist[capHist.length-1],t0=capHist[0][0],span=Math.max(last[0]-t0,600000);
-  const lo=Math.min(...v),hi=Math.max(...v),X=t=>4+(t-t0)/span*290,Y=x=>hi===lo?60:14+(hi-x)/(hi-lo)*92;
-  const label=(x,y,style="")=>`<text x="717" y="${y+4}" text-anchor="end" style="${style}">${x.toFixed(1)}조</text>`;
-  const cy=Y(last[1]);
-  $("capchart").innerHTML=(hi>lo?label(hi,14)+label(lo,106):"")
-    +`<polyline fill="none" stroke="var(--ink)" stroke-width="2" points="${capHist.map(p=>X(p[0])+","+Y(p[1])).join(" ")}"/>`
-    +`<circle cx="${X(last[0])}" cy="${cy}" r="3" fill="var(--up)"/>`
-    +label(last[1],hi===lo?60:Math.min(90,Math.max(30,cy)),"fill:var(--up);font-weight:700")
-    +`<text x="4" y="126">${clock(t0)}</text><text x="294" y="126" text-anchor="end">${clock(last[0])}</text>`;
+  const box=$("capchart"), note=t=>box.innerHTML=`<text x="4" y="60">${t}</text>`;
+  if(!caps.length)return note("시가총액 자료를 받는 중");
+  const have=caps.filter(([c])=>H[c]&&H[c].all&&H[c].all.length);
+  if(have.length<caps.length||caps.some(([c])=>!T[c]))return note(`지난 3일 흐름을 받는 중 ${have.length}/${caps.length}`);
+  const start=Math.max(...caps.map(([c])=>H[c].all[0][0])), now=Date.now();
+  const at=(c,t)=>{let p=H[c].all[0][1];for(const [time,price] of H[c].all){if(time>t)break;p=price}return p};
+  const pts=[];
+  for(let t=start;t<now-3600000;t+=3600000)pts.push([t+3600000,caps.reduce((x,[c,q])=>x+q*at(c,t),0)/1e12]);
+  pts.push([now,caps.reduce((x,[c,q])=>x+q*T[c].trade_price,0)/1e12]);
+  const v=pts.map(p=>p[1]),lo=Math.min(...v),hi=Math.max(...v),t0=pts[0][0];
+  const X=t=>4+(t-t0)/(now-t0||1)*290, Y=x=>14+(hi-x)/(hi-lo||1)*92;
+  const label=(x,y,style="")=>`<text x="357" y="${y+4}" text-anchor="end" style="${style}">${x.toFixed(0)}조</text>`;
+  const day=t=>{const d=new Date(t);return `${d.getMonth()+1}/${d.getDate()} ${d.getHours()}시`};
+  const last=v[v.length-1];
+  box.innerHTML=label(hi,14)+label(lo,106)
+    +`<polyline fill="none" stroke="var(--ink)" stroke-width="2" points="${pts.map(p=>X(p[0])+","+Y(p[1])).join(" ")}"/>`
+    +label(last,Math.min(90,Math.max(30,Y(last))),"fill:var(--up);font-weight:700")
+    +[[t0,"start"],[(t0+now)/2,"middle"],[now,"end"]].map(([t,a])=>`<text x="${X(t)}" y="126" text-anchor="${a}">${day(t)}</text>`).join("");
 }
+const BAND={1:0.002,5:0.003,15:0.005,60:0.01}, rest={};
+let envOk=null, envSince=0;
 function analyze(code){
   const end=Date.now()-unit()*60000, a=(C[code]||[]).filter(q=>q.t<=end), n=len(); // 마감된 봉만
   if(a.length<n*2+30)return null;
@@ -155,7 +185,7 @@ function analyze(code){
   let entry=null,last=null,total=1,trades=0,wins=0;
   const close=price=>{const r=price*(1-FEE)/(entry*(1+FEE));total*=r;trades++;if(r>1)wins++;entry=null};
   const marks=[];
-  let side=0,obvUp=false,maUp=false,rsiDir=0,brk=0,low=Infinity,high=-Infinity;
+  let side=0,obvUp=false,maUp=false,upAt=-9,rsiDir=0,brk=0,low=Infinity,high=-Infinity;
   const rsi=c.map((_,i)=>i<14?null:rsiAt(c,i)), up=c.map(()=>null), dn=c.map(()=>null);
   const base=()=>rsiDir*W.rsi+brk*W.trend+(obvUp?W.obv:-W.obv)+(maUp?W.ma:-W.ma);
   for(let i=14;i<a.length;i++){
@@ -168,7 +198,12 @@ function analyze(code){
     }
     if(i<Math.max(n-1,30))continue;
     brk=c[i]>up[i]?1:c[i]<dn[i]?-1:0;
-    obvUp=obv[i]>om[i];maUp=c[i]>ma[i];
+    obvUp=obv[i]>om[i];
+    if(i>=n){
+      const band=BAND[unit()], over=j=>c[j]>ma[j]*(1+band), under=j=>c[j]<ma[j]*(1-band);
+      if(!maUp&&over(i)&&over(i-1)){maUp=true;upAt=i}
+      else if(maUp&&under(i)&&under(i-1))maUp=false;
+    }
     // 과거에는 시총 흐름 기록이 없어 시총은 빼고 계산
     const sc=base(), v=sc>=LIMIT?1:sc<=-LIMIT?-1:0;
     if(v&&v!==side){
@@ -179,7 +214,7 @@ function analyze(code){
   const price=c[c.length-1];
   if(entry!==null)close(price);
   const score=base()+capDir*W.cap;
-  return {a,c,ma,obv,om,rsi,up,dn,rsiDir,brk,marks,n,last,obvUp,maUp,score,verdict:score>=LIMIT?1:score<=-LIMIT?-1:0,trades,wins,ret:(total-1)*100,hold:(price/c[n-1]-1)*100};
+  return {a,c,ma,obv,om,rsi,up,dn,rsiDir,brk,marks,n,last,obvUp,maUp,upAt,score,verdict:score>=LIMIT?1:score<=-LIMIT?-1:0,trades,wins,ret:(total-1)*100,hold:(price/c[n-1]-1)*100};
 }
 function render(){
   let ready=0;
@@ -188,13 +223,13 @@ function render(){
   const env=market();
   $("list").innerHTML=picked.map((c,i)=>{
     const r=analyze(c),price=T[c].trade_price;
-    let state='<span class="sub">캔들 받는 중</span>',detail="";
+    let state=`<span class="sub">캔들 받는 중 (${C[c]?C[c].length:0}개)</span>`,detail="";
     if(r){
       ready++;
       const x=setup(c,r,price,env);
       follow(c,r,x,price);
       const p=plans[c];
-      state=p?`<span class="up">${p.half?"▲ 보유 (절반 매도 후)":"▲ 매수 후보"}</span>`:`<span class="sub">대기 ${x.count}/4</span>`;
+      state=p?`<span class="up">${p.half?"▲ 보유 (절반 매도 후)":"▲ 매수 후보"}</span>`:`<span class="sub">${H[c]?`대기 ${x.count}/4`:"60분봉 받는 중"}</span>`;
       if(c===opened){
         const q=p||x, loss=(q.entry-q.stop)/q.entry;
         r.levels=[["손절",q.stop,"var(--down)"],["진입",q.entry,"var(--sub)"],["목표",q.target,"var(--up)"]];
@@ -213,6 +248,9 @@ ${!p&&x.risk>0?`<div class="sub">손실을 전체 자금의 1%로 막으려면 �
   if(chart){chart.dataset.code=opened;chart.scrollLeft=keep??chart.scrollWidth}
   const got=Object.keys(T).length;
   $("status").textContent=picked.length?`거래대금 상위 20 · 준비 ${ready}/20 · 종목을 누르면 자세히 보여요`:`시세를 받는 중 (${got}/${codes.length}종목, 연결 ${ws&&ws.readyState===1?"됨":"안 됨"})`;
+  const left=queue.length+need60().filter(c=>!H[c]).length;
+  if(picked.length&&left)$("status").textContent+=` · 남은 자료 ${left}개 (약 ${Math.ceil(left*10.5/60)}분)`;
+  if(fails>=3)$("status").textContent+=" · 업비트가 요청을 거절하고 있어요. 다른 업비트 화면을 닫아 주세요";
 }
 // 표시 구간에서 종가가 이평선과 세로로 가장 멀어진 지점(sign: 1 위, -1 아래)과 그 연속 구간
 function farthest(r,from,sign){
@@ -234,23 +272,24 @@ function market(){
   let up=0,dn=0;
   Object.values(T).forEach(x=>{if(x.trade_price>x.opening_price)up++;else if(x.trade_price<x.opening_price)dn++});
   const b=T["KRW-BTC"];
-  return {up,dn,ok:!!b&&b.trade_price>=b.opening_price&&up>=dn};
+  const now=!!b&&b.trade_price>=b.opening_price&&up>=dn, t=Date.now();
+  if(envOk===null)envOk=now;
+  if(now===envOk)envSince=0;else if(!envSince)envSince=t;else if(t-envSince>=180000){envOk=now;envSince=0}
+  return {up,dn,ok:envOk};
 }
 // 매수 조건 4가지와 가격 계획
 function setup(code,r,price,env){
   const {a,c,ma,up:line}=r, n=a.length;
   let trigger="";
-  for(let i=n-3;i<n;i++){
-    if(c[i]>ma[i]&&c[i-1]<=ma[i-1])trigger="눌림 뒤 이평선 회복";
-    if(c[i]>line[i]&&c[i-1]<=line[i-1])trigger="추세선 돌파";
-  }
-  if(!r.maUp)trigger="";
+  if(r.upAt>=n-3)trigger="이평선 회복 (2봉 확인)";
+  for(let i=n-3;i<n;i++)if(c[i]>line[i]&&c[i-1]>line[i-1]&&c[i-2]<=line[i-2])trigger="추세선 돌파 (2봉 확인)";
+  if(!r.maUp||!(ma[n-1]>ma[n-4]))trigger=""; // 이평선이 올라가는 중일 때만
   const base=a.slice(n-23,n-3).reduce((x,q)=>x+q.v,0)/20;
   const volume=r.obvUp&&a.slice(n-3).some(q=>q.v>base*1.5&&q.c>a[a.indexOf(q)-1].c);
   const stop=Math.min(...a.slice(n-10).map(q=>q.l)), risk=(price-stop)/price;
-  const checks=[["시장 (비트코인·상승수)",env.ok],["60분 추세 상승",!!(H[code]&&H[code].up)],[trigger||"진입 시점 (회복·돌파)",!!trigger],["거래량 1.5배·OBV",volume]];
+  const checks=[["시장 (비트코인·상승수)",env.ok],[H[code]?"60분 추세 상승":"60분 추세 (받는 중)",!!(H[code]&&H[code].up)],[trigger||"진입 시점 (회복·돌파)",!!trigger],["거래량 1.5배·OBV",volume]];
   const count=checks.filter(x=>x[1]).length, fit=risk>=0.003&&risk<=0.08;
-  return {checks,count,fit,ready:count===4&&fit,entry:price,stop,risk,target:price+(price-stop)*2};
+  return {checks,count,fit,ready:count===4&&fit&&Date.now()-(rest[code]||0)>6*unit()*60000,entry:price,stop,risk,target:price+(price-stop)*2};
 }
 // 알려준 계획을 따라가며 매도 시점을 알림
 function follow(code,r,x,price){
@@ -259,9 +298,9 @@ function follow(code,r,x,price){
     if(x.ready){plans[code]={entry:x.entry,stop:x.stop,target:x.target,half:false};savePlans();alarm(`${name} 매수 후보 ${won(price)}원 (손절 ${won(x.stop)} / 목표 ${won(x.target)})`,true)}
     return;
   }
-  if(price<=p.stop){delete plans[code];savePlans();alarm(`${name} ${p.half?"남은 물량 매도":"손절"} ${won(price)}원`,false)}
+  if(price<=p.stop){rest[code]=Date.now();delete plans[code];savePlans();alarm(`${name} ${p.half?"남은 물량 매도":"손절"} ${won(price)}원`,false)}
   else if(!p.half&&price>=p.target){p.half=true;p.stop=p.entry;savePlans();alarm(`${name} 목표 도달, 절반 매도 ${won(price)}원`,false)}
-  else if(p.half&&!r.maUp){delete plans[code];savePlans();alarm(`${name} 이평선 이탈, 남은 물량 매도 ${won(price)}원`,false)}
+  else if(p.half&&!r.maUp){rest[code]=Date.now();delete plans[code];savePlans();alarm(`${name} 이평선 이탈, 남은 물량 매도 ${won(price)}원`,false)}
 }
 function graph(r,price){
   const from=spanStart(r),N=r.a.length-from;
@@ -321,9 +360,10 @@ async function awake(){try{await navigator.wakeLock.request("screen")}catch(e){}
 $("bell").onclick=()=>{audio=audio||new AudioContext();audio.resume();if(window.Notification)Notification.requestPermission();awake();$("bell").textContent="알림 켜짐"};
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")awake()});
 if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
-$("unit").onchange=()=>{C={};plans={};savePlans();queue=[...picked];subscribe();render()};
+$("unit").onchange=()=>{C={};for(const k in full)delete full[k];plans={};savePlans();queue=[...picked];subscribe();render()};
 $("len").onchange=render;
 setInterval(render,5000);
+restore();
 init();
 </script>
 </body>
