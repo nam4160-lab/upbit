@@ -150,8 +150,8 @@ function render(){
     let detail="";
     if(c===opened&&r){
       const g=r.last,dir=(up,w)=>up?`<span class="up">+${w}</span>`:`<span class="down">-${w}</span>`;
-      detail=`<div class="detail">${graph(r)}
-<div class="sub">위: 종가(검정)와 이평선(주황) · 아래: OBV(검정)와 OBV 평균(주황)</div>
+      detail=`<div class="detail">${graph(r,price)}
+<div class="sub">위: 종가(검정)와 이평선(주황), 빨간 점선은 현재가 · 아래: OBV(검정)와 OBV 평균(주황)</div>
 <div>현재 ${won(price)}원</div>
 <div>OBV ${r.obvUp?"평균 위":"평균 아래"} ${dir(r.obvUp,W.obv)} · 이평선 ${r.maUp?"위":"아래"} ${dir(r.maUp,W.ma)} · 시총 흐름 ${capDir?dir(capDir>0,W.cap):"0"}</div>
 <div class="sub">${g?`마지막 ${g.buy?"매수":"매도"} 신호 ${clock(g.t)} ${won(g.price)}원, 그 뒤 ${pct((price/g.price-1)*100)}`:"최근 신호 없음"}<br>과거 성적(OBV+이평선만): ${pct(r.ret)} (${r.trades}회 중 ${r.wins}회 이익) · 그냥 보유 ${pct(r.hold)}</div></div>`;
@@ -160,17 +160,23 @@ function render(){
   }).join("");
   $("status").textContent=picked.length?`거래대금 상위 20 · 준비 ${ready}/20 · 종목을 누르면 자세히 보여요`:"시세를 받는 중";
 }
-function graph(r){
+function graph(r,price){
   const from=Math.max(r.n-1,r.a.length-60),N=r.a.length-from;
-  const X=i=>8+i*344/(N-1||1);
-  const panel=(main,avg,top,h)=>{
-    const m=main.slice(from),g=avg.slice(from),lo=Math.min(...m,...g),hi=Math.max(...m,...g),Y=v=>top+(hi-v)/(hi-lo||1)*h;
+  const X=i=>8+i*270/(N-1||1); // 오른쪽은 가격 표시 자리
+  const panel=(main,avg,top,h,extra=[])=>{
+    const m=main.slice(from),g=avg.slice(from),lo=Math.min(...m,...g,...extra),hi=Math.max(...m,...g,...extra),Y=v=>top+(hi-v)/(hi-lo||1)*h;
     const line=(v,color)=>`<polyline fill="none" stroke="${color}" stroke-width="2" points="${v.map((y,i)=>X(i)+","+Y(y)).join(" ")}"/>`;
-    return {svg:line(m,"var(--ink)")+line(g,"#d98200"),Y};
+    return {svg:line(m,"var(--ink)")+line(g,"#d98200"),Y,lo,hi};
   };
-  const p=panel(r.c,r.ma,14,130),o=panel(r.obv,r.om,172,64);
+  const p=panel(r.c,r.ma,14,130,[price]),o=panel(r.obv,r.om,172,64);
   const marks=r.marks.filter(([i])=>i>=from).map(([i,buy])=>`<text x="${X(i-from)}" y="${p.Y(r.c[i])+(buy?18:-8)}" text-anchor="middle" style="fill:var(--${buy?"up":"down"})">${buy?"▲":"▼"}</text>`).join("");
-  return `<svg viewBox="0 0 360 260" role="img" aria-label="가격, 이평선, OBV">${p.svg}${marks}<line x1="0" x2="360" y1="164" y2="164" stroke="var(--line)"/>${o.svg}<text x="8" y="254">${clock(r.a[from].t)}</text><text x="352" y="254" text-anchor="end">${clock(r.a[r.a.length-1].t)}</text></svg>`;
+  const label=(v,y,style="")=>`<text x="357" y="${y+4}" text-anchor="end" style="${style}">${won(v)}</text>`;
+  const cy=p.Y(price);
+  // 현재가 글자가 상한·하한 글자와 겹치지 않게 조금 옮김
+  const ty=cy<31?31:cy>127?127:cy;
+  const axis=[p.hi,p.lo].map(v=>`<line x1="8" x2="280" y1="${p.Y(v)}" y2="${p.Y(v)}" stroke="var(--line)"/>`+label(v,p.Y(v))).join("")
+    +`<line x1="8" x2="280" y1="${cy}" y2="${cy}" stroke="var(--up)" stroke-dasharray="4 3"/>`+label(price,ty,"fill:var(--up);font-weight:700");
+  return `<svg viewBox="0 0 360 260" role="img" aria-label="가격, 이평선, OBV">${axis}${p.svg}${marks}<line x1="0" x2="360" y1="164" y2="164" stroke="var(--line)"/>${o.svg}<text x="8" y="254">${clock(r.a[from].t)}</text><text x="278" y="254" text-anchor="end">${clock(r.a[r.a.length-1].t)}</text></svg>`;
 }
 $("list").onclick=e=>{const h=e.target.closest(".head");if(h){opened=opened===h.dataset.code?null:h.dataset.code;render()}};
 function alarm(msg,buy){
