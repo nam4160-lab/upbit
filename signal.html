@@ -25,7 +25,7 @@ select,button{font:inherit;padding:8px;color:var(--ink);background:var(--bg);bor
 
 <script>
 const $=id=>document.getElementById(id), API="https://api.upbit.com/v1", FEE=0.0005;
-let names={}, codes=[], T={}, C={}, top=[], queue=[], ws, lastSub=0, timer, audio, seen={};
+let names={}, codes=[], T={}, C={}, picked=[], queue=[], ws, lastSub=0, timer, audio, seen={};
 const started=Date.now();
 const unit=()=>Number($("unit").value), len=()=>Number($("len").value);
 const won=v=>v.toLocaleString("ko-KR",{maximumFractionDigits:8});
@@ -45,13 +45,13 @@ function subscribe(){
   const wait=lastSub+10500-Date.now();
   if(wait>0){timer=setTimeout(subscribe,wait);return}
   const m=[{ticket:"s"+Date.now()},{type:"ticker",codes}];
-  if(top.length)m.push({type:"candle."+unit()+"m",codes:top});
+  if(picked.length)m.push({type:"candle."+unit()+"m",codes:picked});
   ws.send(JSON.stringify(m));lastSub=Date.now();
 }
 function connect(){
   ws=new WebSocket("wss://api.upbit.com/websocket/v1");
   ws.binaryType="arraybuffer";
-  ws.onopen=()=>{queue=[...top];subscribe()};
+  ws.onopen=()=>{queue=[...picked];subscribe()};
   ws.onclose=()=>{$("status").textContent="연결이 끊겨 다시 연결해요";setTimeout(connect,11000)};
   ws.onmessage=e=>{
     const d=JSON.parse(new TextDecoder().decode(e.data));
@@ -68,8 +68,8 @@ function add(code,k){
 }
 function pick(){
   if(Object.keys(T).length<codes.length*.9){setTimeout(pick,2000);return}
-  top=Object.values(T).sort((a,b)=>b.acc_trade_price_24h-a.acc_trade_price_24h).slice(0,10).map(x=>x.code);
-  queue=top.filter(c=>!C[c]||C[c].length<150);
+  picked=Object.values(T).sort((a,b)=>b.acc_trade_price_24h-a.acc_trade_price_24h).slice(0,10).map(x=>x.code);
+  queue=picked.filter(c=>!C[c]||C[c].length<150);
   subscribe();setTimeout(pick,600000);
 }
 async function load(){
@@ -106,7 +106,7 @@ function analyze(code){
 }
 function render(){
   let ready=0;
-  $("list").innerHTML=top.map((c,i)=>{
+  $("list").innerHTML=picked.map((c,i)=>{
     const r=analyze(c),price=T[c].trade_price,name=`<span>${i+1}. ${names[c]}</span>`;
     if(!r)return `<div class="row"><div class="head">${name}<span class="sub">캔들 받는 중</span></div></div>`;
     ready++;
@@ -122,7 +122,7 @@ function render(){
 <div class="sub">${g?`마지막 신호: ${clock(g.t)} ${g.buy?"매수":"매도"} ${won(g.price)}원 → 이후 ${pct((price/g.price-1)*100)}`:"최근 신호 없음"}</div>
 <div class="sub">신호대로 ${pct(r.ret)} (${r.trades}회 중 ${r.wins}회 이익) · 그냥 보유 ${pct(r.hold)}</div></div>`;
   }).join("");
-  $("status").textContent=top.length?`거래대금 상위 10 · 준비 ${ready}/10`:"시세를 받는 중";
+  $("status").textContent=picked.length?`거래대금 상위 10 · 준비 ${ready}/10`:"시세를 받는 중";
 }
 function alarm(msg,buy){
   $("log").insertAdjacentHTML("afterbegin",`<div class="${buy?"up":"down"}">${clock(Date.now())} ${msg}</div>`);
@@ -134,7 +134,7 @@ async function awake(){try{await navigator.wakeLock.request("screen")}catch(e){}
 $("bell").onclick=()=>{audio=audio||new AudioContext();audio.resume();if(window.Notification)Notification.requestPermission();awake();$("bell").textContent="알림 켜짐"};
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")awake()});
 if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
-$("unit").onchange=()=>{C={};queue=[...top];subscribe();render()};
+$("unit").onchange=()=>{C={};queue=[...picked];subscribe();render()};
 $("len").onchange=render;
 setInterval(render,5000);
 init();
