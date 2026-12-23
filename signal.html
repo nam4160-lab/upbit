@@ -20,9 +20,10 @@ select,button{font:inherit;padding:8px;color:var(--ink);background:var(--bg);bor
 <label>이평선 <select id="len"><option>10</option><option selected>20</option><option>60</option></select></label>
 <button id="bell">알림 켜기</button>
 <div class="sub" id="status">연결 중</div>
+<div id="cap">시총 상위 30 자료를 받는 중</div>
 <div id="log"></div>
 <div id="list"></div>
-<p class="sub">마감된 봉의 종가가 이평선을 위로 뚫으면 매수, 아래로 뚫으면 매도 신호예요. 성적은 최근 약 200개 봉에서 신호대로 종가에 사고팔았다고 가정하고 매매마다 수수료 0.05%를 뺀 값이에요. 호가 차이와 체결 지연은 빠져 있어 실제는 더 나쁠 수 있어요. 과거 성적은 앞으로의 수익을 보장하지 않아요.</p>
+<p class="sub">점수는 OBV ±5, 이평선 ±2, 시총 상위 30 흐름 ±2예요. +5 이상이면 매수, -5 이하면 매도, 나머지는 관망이에요. 시총은 업비트 가격 × CoinGecko 유통량이고, 최근 30분 동안 0.1% 넘게 변하면 상승·하락으로 봐요. 과거 성적은 수수료 0.05%를 뺀 값이고 호가 차이와 체결 지연은 빠져 있어요. 앞으로의 수익을 보장하지 않아요.</p>
 
 <script>
 const $=id=>document.getElementById(id), API="https://api.upbit.com/v1", FEE=0.0005;
@@ -37,7 +38,7 @@ async function init(){
   try{
     const j=await (await fetch(API+"/market/all")).json();
     j.filter(m=>m.market.startsWith("KRW-")).forEach(m=>names[m.market]=m.korean_name);
-    codes=Object.keys(names);connect();pick();load();
+    codes=Object.keys(names);connect();pick();load();loadCaps();
   }catch(e){$("status").textContent="종목 목록을 못 받았어요. 다시 시도해요.";setTimeout(init,11000)}
 }
 function subscribe(){
@@ -65,7 +66,7 @@ setInterval(()=>{if(ws&&ws.readyState===1)ws.send("PING")},60000);
 function add(code,k){
   const a=C[code]||(C[code]=[]), t=Date.parse(k.candle_date_time_utc+"Z");
   const i=a.findIndex(q=>q.t===t);
-  if(i>=0)a[i].c=k.trade_price; else{a.push({t,c:k.trade_price});a.sort((x,y)=>x.t-y.t);if(a.length>220)a.shift()}
+  if(i>=0){a[i].c=k.trade_price;a[i].v=k.candle_acc_trade_volume}else{a.push({t,c:k.trade_price,v:k.candle_acc_trade_volume});a.sort((x,y)=>x.t-y.t);if(a.length>220)a.shift()}
 }
 function pick(){
   if(Object.keys(T).length<codes.length*.9){setTimeout(pick,2000);return}
@@ -85,63 +86,91 @@ async function load(){
   load();
 }
 
+// 점수: OBV 5, 이평선 2, 시총 흐름 2. 합이 +5 이상이면 매수, -5 이하면 매도
+const W={obv:5,ma:2,cap:2}, LIMIT=5;
+let caps=[], capHist=[], capDir=0;
+try{capHist=JSON.parse(localStorage.getItem("cap30"))||[]}catch(e){}
+async function loadCaps(){
+  try{
+    const j=await (await fetch("https://api.coingecko.com/api/v3/coins/markets?vs_currency=krw&order=market_cap_desc&per_page=250&page=1")).json();
+    const used=new Set(["USDT","USDC","USDS","USDE","DAI"]),out=[];
+    for(const x of j){const sym=x.symbol.toUpperCase();if(out.length<30&&!used.has(sym)&&names["KRW-"+sym]&&x.circulating_supply>0){used.add(sym);out.push(["KRW-"+sym,x.circulating_supply])}}
+    if(!out.length)throw 0;
+    caps=out;setTimeout(loadCaps,3600000);
+  }catch(e){setTimeout(loadCaps,60000)}
+}
+function capTrend(){
+  if(!caps.length||caps.some(([c])=>!T[c]))return;
+  const now=Date.now(),v=caps.reduce((x,[c,q])=>x+q*T[c].trade_price,0)/1e12;
+  capHist=capHist.filter(p=>now-p[0]<1800000);
+  if(!capHist.length||now-capHist[capHist.length-1][0]>=60000){capHist.push([now,v]);try{localStorage.setItem("cap30",JSON.stringify(capHist))}catch(e){}}
+  const [t0,v0]=capHist[0],ch=(v/v0-1)*100,mins=Math.round((now-t0)/60000);
+  capDir=mins<5?0:ch>0.1?1:ch<-0.1?-1:0;
+  $("cap").innerHTML=`시총 상위 30: ${v.toFixed(1)}조 원 · ${mins<5?"흐름은 5분 뒤부터 반영":`${mins}분간 ${pct(ch)} → ${capDir>0?"상승":capDir<0?"하락":"보합"}`}`;
+}
 function analyze(code){
   const end=Date.now()-unit()*60000, a=(C[code]||[]).filter(q=>q.t<=end), n=len(); // 마감된 봉만
-  if(a.length<n+30)return null;
-  let s=0,prev=null,entry=null,last=null,total=1,trades=0,wins=0,first=null;
+  if(a.length<n*2+30)return null;
+  const avg=(v,i)=>{let x=0;for(let j=i-n+1;j<=i;j++)x+=v[j];return x/n};
+  const c=a.map(q=>q.c), obv=[0];
+  for(let i=1;i<a.length;i++)obv.push(obv[i-1]+Math.sign(c[i]-c[i-1])*a[i].v);
+  const ma=c.map((_,i)=>i<n-1?null:avg(c,i)), om=obv.map((_,i)=>i<n-1?null:avg(obv,i));
+  let entry=null,last=null,total=1,trades=0,wins=0;
   const close=price=>{const r=price*(1-FEE)/(entry*(1+FEE));total*=r;trades++;if(r>1)wins++;entry=null};
-  a.forEach((q,i)=>{
-    s+=q.c;if(i>=n)s-=a[i-n].c;
-    if(i<n-1)return;
-    const above=q.c>s/n;
-    if(first===null)first=q.c;
-    if(prev!==null&&above!==prev){
-      last={buy:above,price:q.c,t:q.t+unit()*60000};
-      if(above)entry=q.c; else if(entry!==null)close(q.c);
+  const marks=[];
+  let side=0,obvUp=false,maUp=false;
+  for(let i=n-1;i<a.length;i++){
+    obvUp=obv[i]>om[i];maUp=c[i]>ma[i];
+    // 과거에는 시총 흐름 기록이 없어 OBV와 이평선만으로 계산
+    const sc=(obvUp?W.obv:-W.obv)+(maUp?W.ma:-W.ma), v=sc>=LIMIT?1:sc<=-LIMIT?-1:0;
+    if(v&&v!==side){
+      side=v;last={buy:v>0,price:c[i],t:a[i].t+unit()*60000};marks.push([i,v>0]);
+      if(v>0)entry=c[i];else if(entry!==null)close(c[i]);
     }
-    prev=above;
-  });
-  const price=a[a.length-1].c, holding=entry!==null;
-  if(holding)close(price); // 보유 중이면 지금 판다고 계산
-  return {a,n,last,holding,trades,wins,ret:(total-1)*100,hold:(price/first-1)*100,ma:s/n};
+  }
+  const price=c[c.length-1];
+  if(entry!==null)close(price);
+  const score=(obvUp?W.obv:-W.obv)+(maUp?W.ma:-W.ma)+capDir*W.cap;
+  return {a,c,ma,obv,om,marks,n,last,obvUp,maUp,score,verdict:score>=LIMIT?1:score<=-LIMIT?-1:0,trades,wins,ret:(total-1)*100,hold:(price/c[n-1]-1)*100};
 }
 function render(){
   let ready=0;
+  capTrend();
   $("list").innerHTML=picked.map((c,i)=>{
-    const r=analyze(c),price=T[c].trade_price,g=r&&r.last;
+    const r=analyze(c),price=T[c].trade_price;
     let state='<span class="sub">캔들 받는 중</span>';
     if(r){
       ready++;
-      // 최근 2개 봉 안에 나온 신호는 '신호', 그 뒤로는 '구간'
-      const fresh=g&&Date.now()-g.t<unit()*120000;
-      state=r.holding?`<span class="up">▲ ${fresh?"매수 신호":"매수 구간"}</span>`:`<span class="down">▼ ${fresh?"매도 신호":"매도·관망"}</span>`;
-      const key=c+unit()+len();
-      // 화면을 연 뒤에 새로 마감된 신호만 알림
-      if(g&&g.t>started&&seen[key]!==g.t&&Date.now()-g.t<unit()*60000+30000){seen[key]=g.t;alarm(`${names[c]} ${g.buy?"매수":"매도"} 신호 ${won(g.price)}원`,g.buy)}
+      const v=r.verdict,key=c+unit()+len();
+      state=`<span class="${v>0?"up":v<0?"down":"sub"}">${v>0?"▲ 매수":v<0?"▼ 매도":"― 관망"} (${r.score>0?"+":""}${r.score})</span>`;
+      // 판단이 매수·매도로 바뀔 때 알림 (처음 확인한 값은 알리지 않음)
+      if(v&&key in seen&&seen[key]!==v)alarm(`${names[c]} ${v>0?"매수":"매도"} 판단 ${won(price)}원`,v>0);
+      if(v||!(key in seen))seen[key]=v;
     }
     let detail="";
-    if(c===opened&&r)detail=`<div class="detail">${graph(r)}
-<div class="sub">검은 선: 종가 · 주황 선: 이평선 · ▲ 매수 ▼ 매도 신호</div>
-<div>현재 ${won(price)}원 · 이평선 ${won(Number(r.ma.toPrecision(6)))}원</div>
-<div>${r.holding?"종가가 이평선 위에 있어요.":"종가가 이평선 아래에 있어요."} ${g?`마지막 신호는 ${clock(g.t)} ${g.buy?"매수":"매도"} ${won(g.price)}원, 그 뒤 ${pct((price/g.price-1)*100)}`:"최근 신호는 없어요."}</div>
-<div class="sub">신호대로 ${pct(r.ret)} (${r.trades}회 중 ${r.wins}회 이익) · 그냥 보유 ${pct(r.hold)}</div></div>`;
+    if(c===opened&&r){
+      const g=r.last,dir=(up,w)=>up?`<span class="up">+${w}</span>`:`<span class="down">-${w}</span>`;
+      detail=`<div class="detail">${graph(r)}
+<div class="sub">위: 종가(검정)와 이평선(주황) · 아래: OBV(검정)와 OBV 평균(주황)</div>
+<div>현재 ${won(price)}원</div>
+<div>OBV ${r.obvUp?"평균 위":"평균 아래"} ${dir(r.obvUp,W.obv)} · 이평선 ${r.maUp?"위":"아래"} ${dir(r.maUp,W.ma)} · 시총 흐름 ${capDir?dir(capDir>0,W.cap):"0"}</div>
+<div class="sub">${g?`마지막 ${g.buy?"매수":"매도"} 신호 ${clock(g.t)} ${won(g.price)}원, 그 뒤 ${pct((price/g.price-1)*100)}`:"최근 신호 없음"}<br>과거 성적(OBV+이평선만): ${pct(r.ret)} (${r.trades}회 중 ${r.wins}회 이익) · 그냥 보유 ${pct(r.hold)}</div></div>`;
+    }
     return `<div class="row"><div class="head" data-code="${c}" role="button" aria-expanded="${c===opened}"><span>${i+1}. ${names[c]}</span>${state}</div>${detail}</div>`;
   }).join("");
   $("status").textContent=picked.length?`거래대금 상위 20 · 준비 ${ready}/20 · 종목을 누르면 자세히 보여요`:"시세를 받는 중";
 }
 function graph(r){
-  const {a,n}=r,from=Math.max(n-1,a.length-60),view=a.slice(from);
-  const ma=view.map((q,i)=>a.slice(from+i-n+1,from+i+1).reduce((s,x)=>s+x.c,0)/n);
-  const all=[...view.map(q=>q.c),...ma],lo=Math.min(...all),hi=Math.max(...all);
-  const X=i=>8+i*344/(view.length-1||1),Y=v=>14+(hi-v)/(hi-lo||1)*152;
-  const line=(v,color)=>`<polyline fill="none" stroke="${color}" stroke-width="2" points="${v.map((y,i)=>X(i)+","+Y(y)).join(" ")}"/>`;
-  let marks="";
-  view.forEach((q,i)=>{
-    if(!i)return;
-    const now=q.c>ma[i],before=view[i-1].c>ma[i-1];
-    if(now!==before)marks+=`<text x="${X(i)}" y="${Y(q.c)+(now?18:-8)}" text-anchor="middle" style="fill:var(--${now?"up":"down"})">${now?"▲":"▼"}</text>`;
-  });
-  return `<svg viewBox="0 0 360 200" role="img" aria-label="가격과 이동평균선">${line(view.map(q=>q.c),"var(--ink)")}${line(ma,"#d98200")}${marks}<text x="8" y="196">${clock(view[0].t)}</text><text x="352" y="196" text-anchor="end">${clock(view[view.length-1].t)}</text></svg>`;
+  const from=Math.max(r.n-1,r.a.length-60),N=r.a.length-from;
+  const X=i=>8+i*344/(N-1||1);
+  const panel=(main,avg,top,h)=>{
+    const m=main.slice(from),g=avg.slice(from),lo=Math.min(...m,...g),hi=Math.max(...m,...g),Y=v=>top+(hi-v)/(hi-lo||1)*h;
+    const line=(v,color)=>`<polyline fill="none" stroke="${color}" stroke-width="2" points="${v.map((y,i)=>X(i)+","+Y(y)).join(" ")}"/>`;
+    return {svg:line(m,"var(--ink)")+line(g,"#d98200"),Y};
+  };
+  const p=panel(r.c,r.ma,14,130),o=panel(r.obv,r.om,172,64);
+  const marks=r.marks.filter(([i])=>i>=from).map(([i,buy])=>`<text x="${X(i-from)}" y="${p.Y(r.c[i])+(buy?18:-8)}" text-anchor="middle" style="fill:var(--${buy?"up":"down"})">${buy?"▲":"▼"}</text>`).join("");
+  return `<svg viewBox="0 0 360 260" role="img" aria-label="가격, 이평선, OBV">${p.svg}${marks}<line x1="0" x2="360" y1="164" y2="164" stroke="var(--line)"/>${o.svg}<text x="8" y="254">${clock(r.a[from].t)}</text><text x="352" y="254" text-anchor="end">${clock(r.a[r.a.length-1].t)}</text></svg>`;
 }
 $("list").onclick=e=>{const h=e.target.closest(".head");if(h){opened=opened===h.dataset.code?null:h.dataset.code;render()}};
 function alarm(msg,buy){
