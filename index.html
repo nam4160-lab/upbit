@@ -6,6 +6,9 @@
 <link rel="icon" href="icon.svg">
 <title>업비트 상승·하락 추이</title>
 <style>
+html,body{overscroll-behavior-y:contain}
+#find{flex:1;min-width:0;font:inherit;padding:8px 10px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px}
+#found{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 :root{--bg:#eef0f3;--ink:#1b2430;--sub:#667080;--line:#cfd5de;--up:#cf2a36;--down:#1f54cf;--cap:#a86400;color-scheme:light}
 @media(prefers-color-scheme:dark){:root{--bg:#14181f;--ink:#e8ecf2;--sub:#939dac;--line:#303847;--up:#ff626c;--down:#6795ff;--cap:#f0b548;color-scheme:dark}}
 body{margin:0 auto;max-width:760px;padding:16px;background:var(--bg);color:var(--ink);font:15px/1.5 "Pretendard","Malgun Gothic",sans-serif;font-variant-numeric:tabular-nums}
@@ -23,7 +26,8 @@ td,th{padding:6px;border-bottom:1px solid var(--line);text-align:center}
 </style>
 </head>
 <body>
-<div class="top"><select id="market" aria-label="종목"></select><button id="bell">알림 켜기</button></div>
+<div class="top"><input id="find" type="search" enterkeyhint="search" autocomplete="off" placeholder="종목 입력 (예: 리플, XRP)" aria-label="종목 입력"><select id="market" hidden></select><button id="bell">알림 켜기</button></div>
+<div id="found"></div>
 <div id="alert" role="alert" hidden></div>
 <div><b id="sel">선택종목</b></div>
 <div class="big" id="price">-</div>
@@ -62,11 +66,14 @@ async function init(){
     $("market").value="KRW-BTC";
     connect(); loadCaps();
     await sleep(3000); pickTop(); loadCandles();
-    setInterval(pickTop,600000);
+    setInterval(()=>{if(top20.length)pickTop()},600000);
   }catch(e){ $("conn").textContent="종목 목록을 못 받았어요. 10초 뒤 다시 시도해요."; setTimeout(init,11000); }
 }
 function subscribe(){
+  clearTimeout(subTimer);
   if(!ws||ws.readyState!==1)return;
+  const wait=lastSub+10500-Date.now();
+  if(wait>0){subTimer=setTimeout(subscribe,wait);return}
   const m=[{ticket:"t"+Date.now()},{type:"ticker",codes}];
   const w=[...new Set([...top20,$("market").value])].filter(Boolean);
   if(top20.length)m.push({type:"orderbook",codes:w},{type:"candle.1m",codes:w});
@@ -93,11 +100,12 @@ function addCandle(code,k){
   if(i>=0)a[i]=x; else{a.push(x);a.sort((p,q)=>p.t<q.t?-1:1);if(a.length>80)a.shift()}
 }
 function pickTop(){
+  if(Object.keys(T).length<codes.length*.9){$("summary").textContent="시세를 받는 중";setTimeout(pickTop,2000);return}
   top20=Object.values(T).sort((a,b)=>b.acc_trade_price_24h-a.acc_trade_price_24h).slice(0,20).map(x=>x.code);
   queue=top20.filter(c=>!C[c]||C[c].length<40);
   const c=$("market").value;
   if(c&&(!C[c]||C[c].length<40))queue=[c,...queue.filter(x=>x!==c)];
-  subscribe();
+  subscribe(); evaluate(false);
 }
 async function loadCandles(){
   await sleep(10500);
@@ -119,9 +127,9 @@ function lineAt(ys,pos=ys.length){ // 회귀선을 다음 봉 위치까지 연�
 }
 function judge(code){
   const k=C[code],ob=O[code];
-  if(!k||k.length<35||!ob)return null;
+  if(!k||k.length<35)return null;
   const n=k.length,now=k[n-1].c;
-  const bid=sum(ob.map(u=>u.bid_price*u.bid_size)),ask=sum(ob.map(u=>u.ask_price*u.ask_size));
+  const bid=sum((ob||[]).map(u=>u.bid_price*u.bid_size)),ask=sum((ob||[]).map(u=>u.ask_price*u.ask_size));
   const book=bid>ask*1.2?1:ask>bid*1.2?-1:0;
   let g=0,l=0;
   for(let i=n-14;i<n;i++){const d=k[i].c-k[i-1].c;d>0?g+=d:l-=d}
@@ -143,7 +151,7 @@ function evaluate(count=true){
   $("rows").innerHTML=top20.map(c=>{
     const j=judge(c), name="<td>"+names[c]+"</td>";
     const row='<tr data-code="'+c+'"'+(c===$("market").value?' class="on"':'')+'>';
-    if(!j)return row+name+'<td colspan="6">자료 모으는 중</td></tr>';
+    if(!j)return row+name+'<td colspan="6">캔들 '+(C[c]?C[c].length:0)+'/35</td></tr>';
     ready++; if(j.total>0)up++; if(j.total<0)dn++;
     return row+name+j.s.map(mark).join("")+mark(j.total)+"</tr>";
   }).join("");
@@ -169,120 +177,4 @@ function turnAlarm(){
   if(hit)alarm((hit>0?"상승: 상승종목 수가 반등했어요":"하락: 상승종목 수가 하락으로 돌아섰어요")+" (현재 "+u[u.length-1]+"개)",hit>0);
 }
 function notify(now,up,dn){
-  const msg=(now==="up"?"상승 우세로 바뀌었어요":"상승이 열세로 바뀌었어요")+" (상승 "+up+" : 하락 "+dn+")";
-  alarm("상위 20종목: "+msg,now==="up");
-}
-function alarm(msg,isUp){
-  const a=$("alert");a.textContent=msg+" · 누르면 닫혀요";a.style.background=isUp?"#c4202d":"#1f54cf";a.hidden=false;
-  $("log").insertAdjacentHTML("afterbegin","<div>"+new Date().toLocaleTimeString("ko-KR")+" "+msg+"</div>");
-  if(audio)[0,.25].forEach((t,i)=>{const o=audio.createOscillator();o.frequency.value=isUp===(i===1)?880:600;o.connect(audio.destination);o.start(audio.currentTime+t);o.stop(audio.currentTime+t+.2)});
-  if(navigator.vibrate)navigator.vibrate([300,150,300]);
-  // 안드로이드는 서비스 워커를 통해서만 시스템 알림이 떠요
-  if(window.Notification&&Notification.permission==="granted"&&navigator.serviceWorker)
-    navigator.serviceWorker.ready.then(r=>r.showNotification(msg,{icon:"icon.svg",tag:isUp?"up":"down",renotify:true}));
-}
-$("alert").onclick=()=>$("alert").hidden=true;
-$("bell").onclick=()=>{audio=audio||new AudioContext();audio.resume();if(window.Notification)Notification.requestPermission();$("bell").textContent="알림 켜짐";awake()};
-// 화면이 꺼지면 감시가 멈추므로 켜진 상태를 유지
-async function awake(){try{await navigator.wakeLock.request("screen")}catch(e){}}
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")awake()});
-if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
-awake();
-
-async function loadCaps(){
-  try{
-    const j=await (await fetch("https://api.coingecko.com/api/v3/coins/markets?vs_currency=krw&order=market_cap_desc&per_page=250&page=1")).json();
-    const seen=new Set(["USDT","USDC","USDS","USDE","DAI"]),out=[]; // 스테이블코인 제외
-    for(const x of j){
-      const sym=x.symbol.toUpperCase(),code="KRW-"+sym;
-      if(!seen.has(sym)&&names[code]&&x.circulating_supply>0){seen.add(sym);out.push([code,x.circulating_supply])}
-      if(out.length===30)break;
-    }
-    if(!out.length)throw 0;
-    caps=out;setTimeout(loadCaps,3600000);
-  }catch(e){
-    if(!caps.length)$("cap").textContent="시가총액 자료를 못 받았어요. 1분 뒤 다시 시도해요.";
-    setTimeout(loadCaps,60000);
-  }
-}
-function capIndex(){
-  const a=caps.filter(([c])=>T[c]);
-  if(!caps.length||a.length<caps.length)return null;
-  return sum(a.map(([c,q])=>q*T[c].trade_price))/1e12; // 조 원
-}
-function breadth(){
-  const today=new Date().toISOString().slice(0,10); // UTC 날짜는 한국 오전 9시에 바뀜
-  if(today!==day){day=today;hist=[];try{const s=JSON.parse(localStorage.getItem("breadth3"));if(s&&s.day===day)hist=s.hist}catch(e){}}
-  const all=Object.values(T);
-  if(all.length<codes.length*.9)return;
-  let up=0,dn=0;
-  all.forEach(x=>{if(x.trade_price>x.opening_price)up++;else if(x.trade_price<x.opening_price)dn++});
-  if(!dn)return;
-  const v=up/dn*1000;
-  $("ratio").textContent=v.toFixed(1);$("ratio").className="big "+(v>1000?"up":"down");
-  $("counts").textContent="상승 "+up+" · 하락 "+dn+" · 보합 "+(all.length-up-dn);
-  const min=Math.floor(Date.now()/60000),idx=capIndex();
-  if(idx!==null)$("cap").textContent="시총 상위 30 합계 "+idx.toLocaleString("ko-KR",{maximumFractionDigits:1})+"조 원";
-  if(!hist.length||hist[hist.length-1][0]<min){hist.push([min,v,idx,up]);turnAlarm();try{localStorage.setItem("breadth3",JSON.stringify({day,hist}))}catch(e){}}
-  draw();
-}
-function draw(){
-  if(!hist.length)return;
-  const vals=hist.map(p=>p[1]),min0=Math.min(...vals),max0=Math.max(...vals),pad=Math.max((max0-min0)*.1,5),lo=min0-pad,hi=max0+pad;
-  const t0=hist[0][0],span=Math.max(hist[hist.length-1][0]-t0,10);
-  const X=m=>45+(m-t0)/span*620, Y=v=>10+(hi-v)/(hi-lo)*200;
-  const time=m=>new Date(m*60000).toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit",hour12:false});
-  let h=[hi,(hi+lo)/2,lo,...(lo<1000&&hi>1000?[1000]:[])].map(v=>`<line x1="45" x2="665" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="0" y="${Y(v)+4}">${v.toFixed(0)}</text>`).join("");
-  h+=`<polyline fill="none" stroke="var(--ink)" stroke-width="2" points="${hist.map(p=>X(p[0])+","+Y(p[1])).join(" ")}"/>`;
-  h+=`<circle cx="${X(hist[hist.length-1][0])}" cy="${Y(vals[vals.length-1])}" r="3" fill="var(--ink)"/>`;
-  const c=hist.filter(p=>p[2]!=null);
-  if(c.length){
-    const cv=c.map(p=>p[2]),a=Math.min(...cv)*.998,b=Math.max(...cv)*1.002,Z=v=>10+(b-v)/(b-a)*200;
-    h+=`<polyline fill="none" stroke="var(--cap)" stroke-width="2" stroke-dasharray="6 3" points="${c.map(p=>X(p[0])+","+Z(p[2])).join(" ")}"/>`;
-    h+=`<circle cx="${X(c[c.length-1][0])}" cy="${Z(cv[cv.length-1])}" r="3" fill="var(--cap)"/>`;
-    h+=[b,(a+b)/2,a].map(v=>`<text x="672" y="${Z(v)+4}" style="fill:var(--cap)">${v.toFixed(0)}조</text>`).join("");
-  }
-  h+=`<text x="45" y="232">${time(t0)}</text><text x="665" y="232" text-anchor="end">${time(t0+span)}</text>`;
-  $("chart").innerHTML=h;
-}
-function price(){
-  const x=T[$("market").value];if(!x)return;
-  const r=(x.trade_price/x.opening_price-1)*100;
-  $("price").textContent=x.trade_price.toLocaleString("ko-KR",{maximumFractionDigits:8})+"원 ("+(r>0?"+":"")+r.toFixed(2)+"%)";
-  $("price").className="big "+(r>0?"up":r<0?"down":"");
-}
-function charts(){
-  const code=$("market").value,k=C[code];
-  $("sel").textContent="선택종목: "+(names[code]||"")+" ("+short(code)+")";
-  if(!k||k.length<35){$("trend").innerHTML='<text x="10" y="30">캔들을 불러오는 중</text>';$("obv").innerHTML="";return}
-  const n=k.length,view=k.slice(n-31),prev=view.slice(0,30);
-  const ends=key=>[0,30].map(p=>lineAt(prev.map(q=>q[key]),p));
-  const hi=ends("h"),lo=ends("l");
-  const X=i=>10+i*700/30;
-  const plot=(vals,all,height,color)=>{
-    const a=Math.min(...all),b=Math.max(...all),Y=v=>height-8-(v-a)/(b-a||1)*(height-16);
-    return pts=>`<polyline fill="none" stroke="${color}" stroke-width="2" points="${pts.map(([i,v])=>X(i)+","+Y(v)).join(" ")}"/>`;
-  };
-  const all=[...view.map(q=>q.c),...hi,...lo];
-  $("trend").innerHTML=plot(null,all,200,"var(--ink)")(view.map((q,i)=>[i,q.c]))
-    +plot(null,all,200,"var(--up)")([[0,hi[0]],[30,hi[1]]])
-    +plot(null,all,200,"var(--down)")([[0,lo[0]],[30,lo[1]]]);
-  let o=0;
-  const ob=view.map((q,i)=>{if(i)o+=Math.sign(q.c-view[i-1].c)*q.v;return o});
-  $("obv").innerHTML=plot(null,ob,100,"var(--ink)")(ob.map((v,i)=>[i,v]));
-}
-function select(code){
-  $("market").value=code;
-  if(!C[code]||C[code].length<35)queue=[code,...queue.filter(c=>c!==code)];
-  clearTimeout(subTimer);
-  if(!top20.includes(code))subTimer=setTimeout(subscribe,Math.max(0,lastSub+10500-Date.now()));
-  price();charts();evaluate(false);
-}
-$("market").onchange=()=>select($("market").value);
-$("rows").onclick=e=>{const tr=e.target.closest("tr");if(tr){select(tr.dataset.code);window.scrollTo(0,0)}};
-setInterval(()=>{price();charts()},1000);
-setInterval(()=>{breadth();evaluate()},10000);
-init();
-</script>
-</body>
-</html>
+  const msg=(now==="up"?"상승 우세로 바뀌었어요":"상승이 열세로 바뀌었어요")+" (상승 "+up+" : 하락
