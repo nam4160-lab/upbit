@@ -219,7 +219,7 @@ function alarm(msg,buy){
   showLog();
   if(navigator.vibrate)navigator.vibrate([300,150,300]);
   if(audio){const o=audio.createOscillator();o.frequency.value=buy?880:500;o.connect(audio.destination);o.start();o.stop(audio.currentTime+.4)}
-  if(window.Notification&&Notification.permission==="granted"&&navigator.serviceWorker)navigator.serviceWorker.ready.then(r=>r.showNotification(msg,{icon:"icon.svg"}));
+  if(window.Notification&&Notification.permission==="granted"&&navigator.serviceWorker)navigator.serviceWorker.ready.then(r=>r.showNotification(msg,{icon:"icon.svg",tag:"signal",renotify:true}));
 }
 async function awake(){try{await navigator.wakeLock.request("screen")}catch(e){}}
 $("bell").onclick=()=>{audio=audio||new AudioContext();audio.resume();if(window.Notification)Notification.requestPermission();awake();$("bell").textContent="알림 켜짐"};
