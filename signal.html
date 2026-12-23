@@ -17,11 +17,12 @@ select,button{font:inherit;padding:8px;color:var(--ink);background:var(--bg);bor
 </style>
 </head>
 <body>
+<div id="cap">시총 상위 30 자료를 받는 중</div>
+<svg id="capchart" viewBox="0 0 360 130" role="img" aria-label="시총 상위 30 합계 추이"></svg>
 <label>봉 <select id="unit"><option value="1">1분</option><option value="5" selected>5분</option><option value="15">15분</option><option value="60">60분</option></select></label>
 <label>이평선 <select id="len"><option>10</option><option selected>20</option><option>60</option></select></label>
 <button id="bell">알림 켜기</button>
 <div class="sub" id="status">연결 중</div>
-<div id="cap">시총 상위 30 자료를 받는 중</div>
 <div id="log"></div>
 <div id="list"></div>
 <p class="sub">점수는 RSI 변곡 ±5, 추세선 돌파 ±4, OBV ±3, 이평선 ±1, 시총 상위 30 흐름 ±1이에요. +6 이상이면 매수, -6 이하면 매도, 나머지는 관망이에요. 과거 성적은 시총을 빼고 수수료 0.05%를 반영한 값이며 호가 차이와 체결 지연은 빠져 있어요. 앞으로의 수익을 보장하지 않아요.</p>
@@ -113,11 +114,23 @@ async function loadCaps(){
 function capTrend(){
   if(!caps.length||caps.some(([c])=>!T[c]))return;
   const now=Date.now(),v=caps.reduce((x,[c,q])=>x+q*T[c].trade_price,0)/1e12;
-  capHist=capHist.filter(p=>now-p[0]<1800000);
+  capHist=capHist.filter(p=>now-p[0]<86400000);
   if(!capHist.length||now-capHist[capHist.length-1][0]>=60000){capHist.push([now,v]);try{localStorage.setItem("cap30",JSON.stringify(capHist))}catch(e){}}
-  const [t0,v0]=capHist[0],ch=(v/v0-1)*100,mins=Math.round((now-t0)/60000);
+  const [t0,v0]=capHist.find(p=>now-p[0]<1800000),ch=(v/v0-1)*100,mins=Math.round((now-t0)/60000);
   capDir=mins<5?0:ch>0.1?1:ch<-0.1?-1:0;
   $("cap").innerHTML=`시총 상위 30: ${v.toFixed(1)}조 원 · ${mins<5?"흐름은 5분 뒤부터 반영":`${mins}분간 ${pct(ch)} → ${capDir>0?"상승":capDir<0?"하락":"보합"}`}`;
+}
+function capGraph(){
+  if(!capHist.length)return;
+  const v=capHist.map(p=>p[1]),last=capHist[capHist.length-1],t0=capHist[0][0],span=Math.max(last[0]-t0,600000);
+  const lo=Math.min(...v),hi=Math.max(...v),X=t=>4+(t-t0)/span*290,Y=x=>hi===lo?60:14+(hi-x)/(hi-lo)*92;
+  const label=(x,y,style="")=>`<text x="357" y="${y+4}" text-anchor="end" style="${style}">${x.toFixed(1)}조</text>`;
+  const cy=Y(last[1]);
+  $("capchart").innerHTML=(hi>lo?label(hi,14)+label(lo,106):"")
+    +`<polyline fill="none" stroke="var(--ink)" stroke-width="2" points="${capHist.map(p=>X(p[0])+","+Y(p[1])).join(" ")}"/>`
+    +`<circle cx="${X(last[0])}" cy="${cy}" r="3" fill="var(--up)"/>`
+    +label(last[1],hi===lo?60:Math.min(90,Math.max(30,cy)),"fill:var(--up);font-weight:700")
+    +`<text x="4" y="126">${clock(t0)}</text><text x="294" y="126" text-anchor="end">${clock(last[0])}</text>`;
 }
 function analyze(code){
   const end=Date.now()-unit()*60000, a=(C[code]||[]).filter(q=>q.t<=end), n=len(); // 마감된 봉만
@@ -157,7 +170,7 @@ function analyze(code){
 }
 function render(){
   let ready=0;
-  capTrend();
+  capTrend();capGraph();
   $("list").innerHTML=picked.map((c,i)=>{
     const r=analyze(c),price=T[c].trade_price;
     let state='<span class="sub">캔들 받는 중</span>';
