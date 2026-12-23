@@ -1,0 +1,9 @@
+{
+  "name": "업비트 상승·하락 추이",
+  "short_name": "업비트 추이",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#14181f",
+  "theme_color": "#14181f",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
