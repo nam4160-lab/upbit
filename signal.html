@@ -24,10 +24,13 @@ select,button{font:inherit;padding:8px;color:var(--ink);background:var(--bg);bor
 <button id="bell">알림 켜기</button>
 <div class="sub" id="status">연결 중</div>
 <div id="log"></div>
+<div id="err" class="up"></div>
 <div id="list"></div>
 <p class="sub">점수는 RSI 변곡 ±5, 추세선 돌파 ±4, OBV ±3, 이평선 ±1, 시총 상위 30 흐름 ±1이에요. +6 이상이면 매수, -6 이하면 매도, 나머지는 관망이에요. 과거 성적은 시총을 빼고 수수료 0.05%를 반영한 값이며 호가 차이와 체결 지연은 빠져 있어요. 앞으로의 수익을 보장하지 않아요.</p>
 
 <script>
+// 오류가 나면 화면에 그대로 보여줌
+window.onerror=(m,src,line)=>{document.getElementById("err").textContent="오류: "+m+" ("+line+"행)"};
 const $=id=>document.getElementById(id), API="https://api.upbit.com/v1", FEE=0.0005;
 let names={}, codes=[], T={}, C={}, picked=[], queue=[], ws, lastSub=0, timer, audio, seen={}, opened=null;
 const started=Date.now();
@@ -59,7 +62,8 @@ function connect(){
   ws.onclose=()=>{$("status").textContent="연결이 끊겨 다시 연결해요";setTimeout(connect,11000)};
   ws.onmessage=e=>{
     const d=JSON.parse(new TextDecoder().decode(e.data));
-    if(d.type==="ticker")T[d.code]=d;
+    if(d.error){$("err").textContent="업비트 응답 오류: "+d.error.name+" "+(d.error.message||"")}
+    else if(d.type==="ticker"){T[d.code]=d;$("err").textContent=""}
     else if(d.type==="candle."+unit()+"m")add(d.code,d);
   };
 }
@@ -186,14 +190,27 @@ function render(){
     if(c===opened&&r){
       const g=r.last,dir=(up,w)=>up?`<span class="up">+${w}</span>`:`<span class="down">-${w}</span>`;
       detail=`<div class="detail">${graph(r,price)}
-<div class="sub">위: 종가(검정)와 이평선(주황), 빨간 점선은 현재가 · 파랑 점선: 추세선 · 가운데: OBV · 아래: RSI</div>
-<div>현재 ${won(price)}원</div>
+<div class="sub">위: 종가(검정)와 이평선(주황), 빨간 점선은 현재가 · 파랑 점선: 추세선 · 가운데: OBV · 아래: RSI<br>빨강·파랑 음영: 이평선에서 가장 멀리 벌어진 상승·하락 구간</div>
+<div>현재 ${won(price)}원 · 이평선과의 거리 ${pct((price/r.ma[r.ma.length-1]-1)*100)}</div>
+<div class="sub">${[1,-1].map(sign=>{const f=farthest(r,Math.max(r.n-1,r.a.length-60),sign),name=sign>0?"최대 상승 이격":"최대 하락 이격";return f?`${name} ${pct(f.gap)} (${clock(r.a[f.at].t+unit()*60000)})`:`${name} 없음`}).join("<br>")}</div>
 <div>RSI ${r.rsi[r.rsi.length-1].toFixed(0)} ${r.rsiDir>0?"상승 전환":r.rsiDir<0?"하락 전환":"변곡 없음"} ${r.rsiDir?dir(r.rsiDir>0,W.rsi):"0"} · 추세선 ${r.brk>0?"상향 돌파":r.brk<0?"하향 이탈":"안쪽"} ${r.brk?dir(r.brk>0,W.trend):"0"} · OBV ${r.obvUp?"평균 위":"평균 아래"} ${dir(r.obvUp,W.obv)} · 이평선 ${r.maUp?"위":"아래"} ${dir(r.maUp,W.ma)} · 시총 흐름 ${capDir?dir(capDir>0,W.cap):"0"}</div>
 <div class="sub">${g?`마지막 ${g.buy?"매수":"매도"} 신호 ${clock(g.t)} ${won(g.price)}원, 그 뒤 ${pct((price/g.price-1)*100)}`:"최근 신호 없음"}<br>과거 성적(시총 제외): ${pct(r.ret)} (${r.trades}회 중 ${r.wins}회 이익) · 그냥 보유 ${pct(r.hold)}</div></div>`;
     }
     return `<div class="row"><div class="head" data-code="${c}" role="button" aria-expanded="${c===opened}"><span>${i+1}. ${names[c]}</span>${state}</div>${detail}</div>`;
   }).join("");
-  $("status").textContent=picked.length?`거래대금 상위 20 · 준비 ${ready}/20 · 종목을 누르면 자세히 보여요`:"시세를 받는 중";
+  const got=Object.keys(T).length;
+  $("status").textContent=picked.length?`거래대금 상위 20 · 준비 ${ready}/20 · 종목을 누르면 자세히 보여요`:`시세를 받는 중 (${got}/${codes.length}종목, 연결 ${ws&&ws.readyState===1?"됨":"안 됨"})`;
+}
+// 표시 구간에서 종가가 이평선과 세로로 가장 멀어진 지점(sign: 1 위, -1 아래)과 그 연속 구간
+function farthest(r,from,sign){
+  const gap=i=>(r.c[i]-r.ma[i])/r.ma[i]*100;
+  let at=-1;
+  for(let i=from;i<r.c.length;i++)if(gap(i)*sign>0&&(at<0||gap(i)*sign>gap(at)*sign))at=i;
+  if(at<0)return null;
+  let s=at,e=at;
+  while(s>from&&gap(s-1)*sign>0)s--;
+  while(e<r.c.length-1&&gap(e+1)*sign>0)e++;
+  return {at,s,e,gap:gap(at)};
 }
 function graph(r,price){
   const from=Math.max(r.n-1,r.a.length-60),N=r.a.length-from;
@@ -215,7 +232,17 @@ function graph(r,price){
   const trend=`<clipPath id="pc"><rect x="0" y="12" width="284" height="134"/></clipPath><g clip-path="url(#pc)">${path(r.up,p.Y,"var(--down)","5 3")}${path(r.dn,p.Y,"var(--down)","5 3")}</g>`;
   const rsiY=v=>258+(100-v)/100*56;
   const rsi=`<line x1="0" x2="360" y1="250" y2="250" stroke="var(--line)"/>${path(r.rsi,rsiY,"var(--ink)")}<text x="357" y="${rsiY(r.rsi[r.rsi.length-1])+4}" text-anchor="end">RSI ${r.rsi[r.rsi.length-1].toFixed(0)}</text>`;
-  return `<svg viewBox="0 0 360 340" role="img" aria-label="가격, 이평선, OBV">${axis}${trend}${p.svg}${rsi}${marks}<line x1="0" x2="360" y1="164" y2="164" stroke="var(--line)"/>${o.svg}<text x="8" y="334">${clock(r.a[from].t)}</text><text x="278" y="334" text-anchor="end">${clock(r.a[r.a.length-1].t)}</text></svg>`;
+  const far=[1,-1].map(sign=>{
+    const f=farthest(r,from,sign);
+    if(!f)return "";
+    const color=sign>0?"var(--up)":"var(--down)",x=X(f.at-from),y=p.Y(r.c[f.at]),half=135/(N-1||1);
+    const x1=Math.max(8,X(f.s-from)-half),x2=Math.min(278,X(f.e-from)+half);
+    const tx=Math.min(250,Math.max(34,x)),ty=Math.min(142,Math.max(24,y+(sign>0?-10:20)));
+    return `<rect x="${x1}" y="14" width="${Math.max(3,x2-x1)}" height="130" style="fill:${color};opacity:.12"/>`
+      +`<line x1="${x}" x2="${x}" y1="${p.Y(r.ma[f.at])}" y2="${y}" stroke="${color}" stroke-width="3"/>`
+      +`<text x="${tx}" y="${ty}" text-anchor="middle" style="fill:${color};font-weight:700">${f.gap>0?"+":""}${f.gap.toFixed(2)}%</text>`;
+  }).join("");
+  return `<svg viewBox="0 0 360 340" role="img" aria-label="가격, 이평선, OBV">${axis}${trend}${p.svg}${far}${rsi}${marks}<line x1="0" x2="360" y1="164" y2="164" stroke="var(--line)"/>${o.svg}<text x="8" y="334">${clock(r.a[from].t)}</text><text x="278" y="334" text-anchor="end">${clock(r.a[r.a.length-1].t)}</text></svg>`;
 }
 $("list").onclick=e=>{const h=e.target.closest(".head");if(h){opened=opened===h.dataset.code?null:h.dataset.code;render()}};
 let logs=[], logOpen=false;
