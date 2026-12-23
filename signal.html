@@ -115,13 +115,13 @@ function capTrend(){
   if(!caps.length||caps.some(([c])=>!T[c]))return;
   const now=Date.now(),v=caps.reduce((x,[c,q])=>x+q*T[c].trade_price,0)/1e12;
   capHist=capHist.filter(p=>now-p[0]<86400000);
-  if(!capHist.length||now-capHist[capHist.length-1][0]>=60000){capHist.push([now,v]);try{localStorage.setItem("cap30",JSON.stringify(capHist))}catch(e){}}
+  if(!capHist.length||now-capHist[capHist.length-1][0]>=10000){capHist.push([now,v]);try{localStorage.setItem("cap30",JSON.stringify(capHist))}catch(e){}}
   const [t0,v0]=capHist.find(p=>now-p[0]<1800000),ch=(v/v0-1)*100,mins=Math.round((now-t0)/60000);
   capDir=mins<5?0:ch>0.1?1:ch<-0.1?-1:0;
   $("cap").innerHTML=`시총 상위 30: ${v.toFixed(1)}조 원 · ${mins<5?"흐름은 5분 뒤부터 반영":`${mins}분간 ${pct(ch)} → ${capDir>0?"상승":capDir<0?"하락":"보합"}`}`;
 }
 function capGraph(){
-  if(!capHist.length)return;
+  if(!capHist.length){$("capchart").innerHTML='<text x="4" y="60">그래프 자료를 모으는 중</text>';return}
   const v=capHist.map(p=>p[1]),last=capHist[capHist.length-1],t0=capHist[0][0],span=Math.max(last[0]-t0,600000);
   const lo=Math.min(...v),hi=Math.max(...v),X=t=>4+(t-t0)/span*290,Y=x=>hi===lo?60:14+(hi-x)/(hi-lo)*92;
   const label=(x,y,style="")=>`<text x="357" y="${y+4}" text-anchor="end" style="${style}">${x.toFixed(1)}조</text>`;
