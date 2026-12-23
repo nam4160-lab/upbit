@@ -9,7 +9,8 @@
 html,body{overscroll-behavior-y:contain}
 body{margin:0 auto;max-width:760px;padding:14px;background:var(--bg);color:var(--ink);font:15px/1.5 "Malgun Gothic",sans-serif;font-variant-numeric:tabular-nums}
 select,button{font:inherit;padding:8px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px}
-.row{border-bottom:1px solid var(--line);padding:10px 0}.head{display:flex;justify-content:space-between;font-weight:700}
+.row{border-bottom:1px solid var(--line)}.row .head{padding:13px 4px;min-height:24px;cursor:pointer}
+.detail{padding:0 4px 12px}svg{width:100%;height:auto;display:block}svg text{fill:var(--sub);font-size:13px}.head{display:flex;justify-content:space-between;font-weight:700}
 .sub{color:var(--sub);font-size:13px}.up{color:var(--up)}.down{color:var(--down)}
 #log{font-weight:700}
 </style>
@@ -25,7 +26,7 @@ select,button{font:inherit;padding:8px;color:var(--ink);background:var(--bg);bor
 
 <script>
 const $=id=>document.getElementById(id), API="https://api.upbit.com/v1", FEE=0.0005;
-let names={}, codes=[], T={}, C={}, picked=[], queue=[], ws, lastSub=0, timer, audio, seen={};
+let names={}, codes=[], T={}, C={}, picked=[], queue=[], ws, lastSub=0, timer, audio, seen={}, opened=null;
 const started=Date.now();
 const unit=()=>Number($("unit").value), len=()=>Number($("len").value);
 const won=v=>v.toLocaleString("ko-KR",{maximumFractionDigits:8});
@@ -68,7 +69,7 @@ function add(code,k){
 }
 function pick(){
   if(Object.keys(T).length<codes.length*.9){setTimeout(pick,2000);return}
-  picked=Object.values(T).sort((a,b)=>b.acc_trade_price_24h-a.acc_trade_price_24h).slice(0,10).map(x=>x.code);
+  picked=Object.values(T).sort((a,b)=>b.acc_trade_price_24h-a.acc_trade_price_24h).slice(0,20).map(x=>x.code);
   queue=picked.filter(c=>!C[c]||C[c].length<150);
   subscribe();setTimeout(pick,600000);
 }
@@ -102,28 +103,47 @@ function analyze(code){
   });
   const price=a[a.length-1].c, holding=entry!==null;
   if(holding)close(price); // 보유 중이면 지금 판다고 계산
-  return {last,holding,trades,wins,ret:(total-1)*100,hold:(price/first-1)*100,ma:s/n};
+  return {a,n,last,holding,trades,wins,ret:(total-1)*100,hold:(price/first-1)*100,ma:s/n};
 }
 function render(){
   let ready=0;
   $("list").innerHTML=picked.map((c,i)=>{
-    const r=analyze(c),price=T[c].trade_price,name=`<span>${i+1}. ${names[c]}</span>`;
-    if(!r)return `<div class="row"><div class="head">${name}<span class="sub">캔들 받는 중</span></div></div>`;
-    ready++;
-    const g=r.last;
-    if(g){
+    const r=analyze(c),price=T[c].trade_price,g=r&&r.last;
+    let state='<span class="sub">캔들 받는 중</span>';
+    if(r){
+      ready++;
+      // 최근 2개 봉 안에 나온 신호는 '신호', 그 뒤로는 '구간'
+      const fresh=g&&Date.now()-g.t<unit()*120000;
+      state=r.holding?`<span class="up">▲ ${fresh?"매수 신호":"매수 구간"}</span>`:`<span class="down">▼ ${fresh?"매도 신호":"매도·관망"}</span>`;
       const key=c+unit()+len();
       // 화면을 연 뒤에 새로 마감된 신호만 알림
-      if(g.t>started&&seen[key]!==g.t&&Date.now()-g.t<unit()*60000+30000){seen[key]=g.t;alarm(`${names[c]} ${g.buy?"매수":"매도"} 신호 ${won(g.price)}원`,g.buy)}
+      if(g&&g.t>started&&seen[key]!==g.t&&Date.now()-g.t<unit()*60000+30000){seen[key]=g.t;alarm(`${names[c]} ${g.buy?"매수":"매도"} 신호 ${won(g.price)}원`,g.buy)}
     }
-    const state=r.holding?'<span class="up">매수 구간</span>':'<span class="down">매도·관망</span>';
-    return `<div class="row"><div class="head">${name}${state}</div>
+    let detail="";
+    if(c===opened&&r)detail=`<div class="detail">${graph(r)}
+<div class="sub">검은 선: 종가 · 주황 선: 이평선 · ▲ 매수 ▼ 매도 신호</div>
 <div>현재 ${won(price)}원 · 이평선 ${won(Number(r.ma.toPrecision(6)))}원</div>
-<div class="sub">${g?`마지막 신호: ${clock(g.t)} ${g.buy?"매수":"매도"} ${won(g.price)}원 → 이후 ${pct((price/g.price-1)*100)}`:"최근 신호 없음"}</div>
+<div>${r.holding?"종가가 이평선 위에 있어요.":"종가가 이평선 아래에 있어요."} ${g?`마지막 신호는 ${clock(g.t)} ${g.buy?"매수":"매도"} ${won(g.price)}원, 그 뒤 ${pct((price/g.price-1)*100)}`:"최근 신호는 없어요."}</div>
 <div class="sub">신호대로 ${pct(r.ret)} (${r.trades}회 중 ${r.wins}회 이익) · 그냥 보유 ${pct(r.hold)}</div></div>`;
+    return `<div class="row"><div class="head" data-code="${c}" role="button" aria-expanded="${c===opened}"><span>${i+1}. ${names[c]}</span>${state}</div>${detail}</div>`;
   }).join("");
-  $("status").textContent=picked.length?`거래대금 상위 10 · 준비 ${ready}/10`:"시세를 받는 중";
+  $("status").textContent=picked.length?`거래대금 상위 20 · 준비 ${ready}/20 · 종목을 누르면 자세히 보여요`:"시세를 받는 중";
 }
+function graph(r){
+  const {a,n}=r,from=Math.max(n-1,a.length-60),view=a.slice(from);
+  const ma=view.map((q,i)=>a.slice(from+i-n+1,from+i+1).reduce((s,x)=>s+x.c,0)/n);
+  const all=[...view.map(q=>q.c),...ma],lo=Math.min(...all),hi=Math.max(...all);
+  const X=i=>8+i*344/(view.length-1||1),Y=v=>14+(hi-v)/(hi-lo||1)*152;
+  const line=(v,color)=>`<polyline fill="none" stroke="${color}" stroke-width="2" points="${v.map((y,i)=>X(i)+","+Y(y)).join(" ")}"/>`;
+  let marks="";
+  view.forEach((q,i)=>{
+    if(!i)return;
+    const now=q.c>ma[i],before=view[i-1].c>ma[i-1];
+    if(now!==before)marks+=`<text x="${X(i)}" y="${Y(q.c)+(now?18:-8)}" text-anchor="middle" style="fill:var(--${now?"up":"down"})">${now?"▲":"▼"}</text>`;
+  });
+  return `<svg viewBox="0 0 360 200" role="img" aria-label="가격과 이동평균선">${line(view.map(q=>q.c),"var(--ink)")}${line(ma,"#d98200")}${marks}<text x="8" y="196">${clock(view[0].t)}</text><text x="352" y="196" text-anchor="end">${clock(view[view.length-1].t)}</text></svg>`;
+}
+$("list").onclick=e=>{const h=e.target.closest(".head");if(h){opened=opened===h.dataset.code?null:h.dataset.code;render()}};
 function alarm(msg,buy){
   $("log").insertAdjacentHTML("afterbegin",`<div class="${buy?"up":"down"}">${clock(Date.now())} ${msg}</div>`);
   if(navigator.vibrate)navigator.vibrate([300,150,300]);
